@@ -1,6 +1,6 @@
 # task-view — spec
 
-Oct 23, 2026 · @Yvan · synced with the implementation Oct 24, 2026
+Oct 23, 2026 · @Yvan · synced with the implementation Nov 29, 2026
 
 ## Idea and principles
 
@@ -15,7 +15,7 @@ The tool's checks serve one purpose: making sure the review file matches exactly
 5. **Agent statements stay visible as such.** Some content can't be checked (why a change was made, which tests passed). It is shown, marked as the agent's word, never styled as checked.
 6. **Filesystem and Git only.** The tool reads files and runs read-only Git commands. It never runs tests, builds, linters or language tooling.
 7. **Language-agnostic.** Every check works on text: files, line ranges, line content, diff hunks.
-8. **Local and disposable.** One command, opens in the browser, no server to maintain, no CI.
+8. **Local and disposable.** One command, opens in the browser, no CI. `serve` runs a server bound to the loopback interface only while the command runs (Ctrl-C stops it); nothing is kept except the review files and the browser's local storage.
 
 ## Scope and non-goals
 
@@ -42,8 +42,8 @@ The whole loop runs on the developer's machine in five steps, with no state kept
 1. **Agent makes the change** in one or more local repos, including tests, and runs whatever it normally runs.
 2. **Agent gathers the evidence and writes the input.** `task-view gather` prints the repos block (commits, languages) and every changed file with its hunks in final-state line numbers, so the agent spends its effort on structuring the change, not on collecting it. The agent writes `.review/change-<task>.json` in the main repo (or a path you choose), following the agent context file. `<task>` names the task, so several reviews can sit side by side in `.review/`. For each repo it records the commits of the change, newest first, so every reference points at an exact state.
 3. **Agent validates** with `task-view validate .review/change-<task>.json --format json`, fixes every error, and repeats until the exit code is 0 and no unmentioned\_hunk warning remains (or each remaining one is explained in notes).
-4. **Developer runs** `task-view open .review/change-<task>.json`. The binary resolves and verifies every reference using only the filesystem and Git, in seconds.
-5. **Browser opens** a single static HTML page. The developer reviews, and can ask the agent to revise the change or the account. The agent rewrites the same file for a revision and `open` regenerates the page; reviews of earlier tasks stay in their own files.
+4. **Developer runs** `task-view open .review/change-<task>.json`, or `task-view serve .review/` to review every review file of the folder from one local server, for example one per milestone of a long autonomous run. The binary resolves and verifies every reference using only the filesystem and Git, in seconds.
+5. **Browser opens** a single static HTML page (`open`) or the served page. The developer reviews, and can ask the agent to revise the change or the account. The agent rewrites the same file for a revision and `open` regenerates the page, or a reload of the served page checks it again; reviews of earlier tasks stay in their own files.
 
 The binary is read-only: it reads files and runs a fixed set of read-only Git subcommands (listed under implementation notes). Nothing else is executed.
 
@@ -57,6 +57,7 @@ The visualizer ships as one static Go binary, `task-view`, with no runtime depen
 | --- | --- | --- |
 | `task-view validate <file> [--format text\|json] [--scan-siblings]` | Schema validation, then chain, reference and diff-level checks. No browser. Exit codes below | Agent, after writing the review file |
 | `task-view open <file> [--out <path>] [--no-browser] [--scan-siblings]` | Runs the same checks, then writes one self-contained HTML file (default: `generated/<name>.html` next to the review file, so `.review/generated/change-<task>.html`) and opens it in the default browser. Exit 2 or 3: no page, prints the errors. Exit 1: page is generated with a red banner listing the errors, so a reviewer still sees the account | Developer |
+| `task-view serve [<dir>\|<file>] [--port <n>] [--no-browser] [--scan-siblings]` | Serves the review views from a local server, one review per review file of the folder (default: `.review/` under the current Git root) or the one file given; see Serve below | Developer |
 | `task-view gather [<path>[=<base>]...] [--base <rev>] [--tip <rev>] [--context <path>]... [--review <file>] [--lines <n>] [--max-hunk-lines <n>] [--format text\|json]` | Prints the evidence a review file is checked against: the `repos` block ready to paste, and every changed file with its hunks, refs and context. Read-only, writes nothing. Exit 0, 2 (bad invocation) or 3 (environment, `bad_base`) | Agent, before writing the review file |
 | `task-view schema` | Prints the JSON Schema of the review file | Agent, editors |
 | `task-view languages` | Prints valid language names, one per line, with their usual file extensions | Agent |
@@ -103,6 +104,17 @@ A bad invocation (no command, unknown command or format, wrong arguments) exits 
 
 Every error and warning carries a stable `code` from the code catalog, a JSON Pointer `path` into the review file when it concerns one element, and a `hint` written for an agent to act on. Diff-level findings (unmentioned hunks, unlisted repos, unreferenced test code) are warnings: the agent should fix them, but they never change the exit code, and `open` shows whatever remains so the reviewer sees what the account left out.
 
+### Serve
+
+`serve` shows the same views as `open`, served from a local server instead of written to a file, so several reviews can be read from one place and the Explorer can browse whole repos.
+
+- **Reviews.** The argument is a review file or a folder, by default `.review/` under the current Git root. In a folder, every `*.json` file directly inside it is a review (`generated/` and other subfolders are not read). The list is read again on every page load, so a review file added while the server runs shows up on the next reload.
+- **Address.** The server listens on `127.0.0.1` only and answers only requests whose `Host` is a loopback name, so no other machine or web page can reach it. It tries port 7420, then the next 19 ports, then one the system picks, and prints the URL. `--port <n>` uses exactly that port (exit 3 if it is taken); `--port 0` lets the system pick. A fixed default matters because the browser keeps review progress per origin: the same port keeps the marks across runs.
+- **Pages.** `/` opens the newest review (by file modification time). Each review is at `/r/<name>/`, `<name>` being the file name without `.json`. Every page load runs that review's checks again, so a review rewritten by the agent, or a worktree that changed, shows its current state after a reload. A review that fails the schema or the environment checks (exit 2 or 3) is shown as its text report instead of views, as `open` writes no page for it.
+- **Review picker.** When the server holds several reviews, the top bar lists them, newest first, with their name, the first line of their summary and the exit code of their last check on this server (a review not opened yet has none, since checking every review would slow the first page); picking one opens it. Each review keeps its own review progress.
+- **Snapshot.** A served page shows the run that drew it. Files the Explorer opens after the page loaded are read from that run's final state when opened; when that state is `WORKTREE` and the file was modified after the run started, the file pane says so and suggests a reload. A file request against an older run of the same review (the review was checked again since) is refused and the page asks for a reload.
+- **Exit codes.** 0 when stopped with Ctrl-C, 2 for a bad invocation or a folder without any `*.json` file, 3 when no port can be bound.
+
 ### Gather output
 
 `gather` reads the repos exactly as `validate` will: the same commit chain, `WORKTREE` rule, diff, untracked files, `.review/` exclusion and line attribution. So the agent copies facts instead of collecting them, and an account built from them starts out matching the diff.
@@ -136,10 +148,10 @@ The JSON is printed on one line (shown indented here): it is long and read by ag
 
 ### Implementation notes
 
-- **Git access:** shell out to the `git` binary with fixed read-only subcommands: `rev-parse` (`--show-toplevel`, `--verify`), `cat-file -e`, `rev-list --first-parent`, `show <sha>:<path>`, `diff --unified=0 -M --no-color --no-ext-diff`, `status --porcelain=v1 -z`, `ls-files --others --exclude-standard -z`, `log --no-walk=unsorted --format`. Only the `gitx` package runs them. Using the user's Git guarantees identical results to what they see, including their config for renames and attributes. Run with `GIT_OPTIONAL_LOCKS=0` so nothing is written to the repos, `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`. The working tree is read from disk only when a repo's final state is `WORKTREE`.
+- **Git access:** shell out to the `git` binary with fixed read-only subcommands: `rev-parse` (`--show-toplevel`, `--verify`), `cat-file -e`, `rev-list --first-parent`, `show <sha>:<path>`, `diff --unified=0 -M --no-color --no-ext-diff`, `status --porcelain=v1 -z`, `ls-files --others --exclude-standard -z`, `ls-files -z` and `ls-tree -r -z --name-only --full-tree <sha>` (the Explorer's file tree), `log --no-walk=unsorted --format`. Only the `gitx` package runs them. Using the user's Git guarantees identical results to what they see, including their config for renames and attributes. Run with `GIT_OPTIONAL_LOCKS=0` so nothing is written to the repos, `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`. The working tree is read from disk only when a repo's final state is `WORKTREE`.
 - **Schema:** JSON Schema 2020-12 file embedded with `go:embed`, validated with `santhosh-tekuri/jsonschema`. The schema is the single source for both `schema` output and structural validation; cross-reference rules are checked in Go after it.
 - **Syntax highlighting:** done in Go at `open` time with Chroma; its lexer list (names and aliases) is the source for `languages` and for language validation.
-- **HTML:** a page template plus Cytoscape.js with the ELK layout extension, embedded with `go:embed` and inlined into the output file; resolved data (excerpts, hunks, statuses) is injected as one JSON blob. No network access at view time.
+- **HTML:** a page template plus Cytoscape.js with the ELK layout extension, embedded with `go:embed` and inlined into the output file; resolved data (excerpts, hunks, statuses) is injected as one JSON blob, and the Explorer's files as a second one that is parsed only when the Explorer opens. No network access at view time; a served page fetches only from its own server.
 - **Context file:** embedded too, so `instructions` always matches the binary's schema version. `make docs` writes a copy to `docs/TASK_REVIEW.md`.
 - **Distribution:** `make release` cross-compiles static binaries (`CGO_ENABLED=0`) for Linux amd64/arm64, Windows amd64 and macOS amd64/arm64, with `SHA256SUMS`, the guides, the agent skill and the licenses. A GitHub Actions workflow runs it on a pushed `v*` tag and publishes a GitHub release (a tag with a suffix such as `-rc.1` is a pre-release). Install with `scripts/install.sh` or `scripts/install.ps1` (latest release, checksum check, per-user folder, no admin rights), a manual download, or `go install`.
 - **Tests:** fixture repos built by Go test helpers (`internal/fixture`) with pinned dates and config so SHAs are stable: three repos side by side (commits, a worktree change, an untracked file, a rename, a deleted file, a binary file) plus an unrelated dirty sibling. One golden output for an accurate review and one for `gather` on the fixture (`make golden` refreshes both), a test that a review made of every ref `gather` proposes validates with no unmentioned hunk, and a table-driven test that breaks one thing per code in the catalog and checks the code and exit code.
@@ -359,11 +371,11 @@ The complete list of codes `validate` and `gather` can return in schema version 
 
 ## Views
 
-One static HTML page: a top bar, a side panel, five views and an inspector. Verification status is drawn the same way everywhere so it reads at a glance.
+One HTML page: a top bar, a side panel, six views and an inspector. Verification status is drawn the same way everywhere so it reads at a glance.
 
 ### Top bar and side panel
 
-- **Top bar:** the repo ids and review file name, count pills for verified, contradicted, unresolved and agent statements plus total errors and warnings (each opens the matching findings), the side-panel toggle and a theme switch.
+- **Top bar:** the repo ids and review file name (a review picker instead of the name when a server holds several reviews), count pills for verified, contradicted, unresolved and agent statements plus total errors and warnings (each opens the matching findings), the side-panel toggle and a theme switch.
 - **Error banner:** when `open` exits 1, a red banner gives the error count, says the views show the account as written, and links to the errors.
 - **Side panel** (collapsible and resizable): the agent's summary (long ones fold behind "Show more"), one card per repo with its commits from base to final state (messages, a `WORKTREE` row, file and +/− counts, uncommitted paths outside the review), the findings, the agent's notes unedited, and the generation time and binary version. Clicking a commit filters the diff map to it.
 - **Findings** are grouped: contradicted, unresolved and other errors; unmentioned changes, unreferenced test code, unlisted repos, work outside the review (`uncommitted_changes`, `head_ahead`) and other warnings; and an informational "Changed tests" group. With none, the panel says the account matches the diff. A group opens its list in the inspector, each item linking to its node, edge, claim or diff map hunk.
@@ -376,11 +388,14 @@ One static HTML page: a top bar, a side panel, five views and an inspector. Veri
 | Graph | When the review has flows, only what was picked in Flows: a step, an edge's two ends or a flow's nodes, named in a toolbar chip (× clears it), plus the tests of every node it shows: flows hold no tests, so the graph brings in each test node with a `tests` edge to a shown node (the Tests switch, on by default when the review has flows, hides them). With nothing picked, a prompt sends the reader to Flows. Each node with hidden neighbours shows `+N`, which adds them (one edge away, either direction); a node it opened shows `−`, which removes what it added and what those nodes opened. A review without flows shows every node. Nodes and edges are laid out with ELK. When nodes reference more than one repo, they are grouped in one box per repo (dashed for `context` repos); nodes without a ref, typically endpoints, sit outside the boxes. Non-code nodes are left to the Docs & config view. Test nodes (kind `test`), import nodes (kind `imports`) and unchanged nodes are hidden until their toggles are on. Edges show their kind as a label; a node marked read shows a check | Click a node to open it in the inspector and dim all but its neighbours. Selecting in the graph opens the inspector without changing what Flows picked. Toggle unchanged, test and import nodes (in a scoped graph they filter what `+N` adds); selecting a hidden node from elsewhere adds it to the graph (in a whole graph, turns its toggle on). Collapse all closes every opened node. Search nodes (`/`, Enter jumps to the first hit, Esc clears), switch the direction (→ or ↓), zoom and fit, fold the legend. The camera opens on the picked node, or the first flow's entry for a whole graph |
 | Diff map | Every changed file with a bar of its hunks, colored by whether nodes cover them (covered, partly, not mentioned), and a summary of coverage and review progress (files reviewed out of all, files left to review). A hunk is reviewed when every node covering it is marked read; a hunk no node covers is marked reviewed on its own; a file is reviewed when all its hunks are | Filter by commit, or to files that need attention or are covered; hide reviewed files; expand a file (or all) to read its hunks with their commit, the nodes covering them and the uncovered lines; mark an uncovered hunk reviewed; open any hunk in the inspector |
 | Claims | Each claim with its status and evidence | Filter by status; expand a piece of evidence to see the resolved fact (code excerpt, hunk, commit) with the failure reason and hint |
+| Explorer | The code as in an editor: a file tree per repo (changed repos in review order, then context repos) and the selected file whole, highlighted, at the review's final state (a context repo at its one commit). Changed files carry their status letter, folders holding changes a dot; the "Changed only" switch, on by default, keeps only changed files in the tree. In the file, added lines are tinted and a removal point is a thin marker between lines; nothing else of the diff shows. A static page holds the changed files and the files refs point at; a served page lists every file of each repo's final state. A deleted file shows its removed lines; a binary file, a note. Files stop at 5000 rows in a static page and 20000 served, with a note. The tab is absent when there is no file to show | Fold folders; open a file. Click the line number of a changed line or a removal marker to unfold that hunk's diff in place (its removed lines, the nodes covering it, a link to the hunk in the inspector); click again to fold it. "Open in Explorer" on a diff map file and on the inspector's code box opens the file at that line |
 | Docs & config | Nodes that never link to code: doc nodes (kind `doc` or `docs`, or a ref to a `.md`, `.mdx`, `.markdown`, `.rst`, `.adoc` or `.txt` file) and `config` nodes without edges, listed by kind with their read mark, status, label, `why`, change and location. The tab is absent when there are none | Click a node: opens it in the inspector |
 
 The **inspector** opens on the right (resizable; full screen on narrow viewports) for a node, edge, hunk, finding group or the changed tests. For a node it shows a read toggle in its head, the location (ref type and the state read), then tabs: **Code** (shown first on every newly selected node), the agent's account (`why` and `meta`), its tests, its relations and its findings; a tab with nothing to show is left out. The code box has two tabs when the excerpt is in the final state and has changes: **Diff** (changed lines with the removed ones) and **After** (the referenced range, or the whole file for a `file` ref, as it reads in the final state). A `site` line marks its `contains` text. Excerpts carry three lines of context and stop at 600 rows.
 
-**Navigation:** `1`–`5` switch views (Flows, Graph, Diff map, Claims, Docs & config; the page opens on Flows, or on the Graph when there are none), `/` searches the graph, `r` marks the selected node read or unread, `[` toggles the side panel, Esc closes the inspector. The URL hash (`#view=…&focus=…&sel=…`) keeps the view, the graph's scope and the selection, so a link reopens the same place. Theme, panel widths, the code tab and the legend state are kept in local storage.
+**Navigation:** `1`–`6` switch views (Flows, Graph, Diff map, Claims, Docs & config, Explorer; the page opens on Flows, or on the Graph when there are none), `/` searches the graph, `r` marks the selected node read or unread, `[` toggles the side panel, Esc closes the inspector. The URL hash (`#view=…&focus=…&sel=…&file=…&line=…`) keeps the view, the graph's scope, the selection and the Explorer's file and line, so a link reopens the same place.
+
+**Explorer loading:** the Explorer never slows the first view. A static page parses its Explorer files only when the tab first opens and draws a file's rows only when it is opened. A served page does no Explorer work when it is served: it lists a repo's files the first time the tab shows that repo, and reads and highlights a file only when it is opened; other views never ask for either. Theme, panel widths, the code tab and the legend state are kept in local storage.
 
 **Review progress:** nodes marked read, flows marked reviewed and uncovered hunks marked reviewed are kept in local storage per review file (keyed by the repo paths and the review file name), so they survive regenerating the page. Each mark remembers a fingerprint of what was read (a node's change, ref and code excerpt; a hunk's rows; a flow's path); when that differs in a regenerated page, the mark no longer counts. The top bar shows how many nodes are read.
 
@@ -397,7 +412,7 @@ The **inspector** opens on the right (resizable; full screen on narrow viewports
 | Test node | Rounded; an `observed` value in `meta` is shown as an "agent says" badge (for example "agent says: passed"), green for a pass, red for a failure |
 | Edge | Solid line with a verified site, dotted without ref, red for contradicted, dashed amber for unresolved; `tests` edges have their own arrowhead |
 
-The page is one self-contained HTML file (renderer, styles, highlighted code and data inlined; every excerpt and hunk is copied in, so it does not change when files do), works offline, follows the system light or dark theme unless the reader picks one, and can be kept or shared as a file.
+The page written by `open` is one self-contained HTML file (renderer, styles, highlighted code and data inlined; every excerpt and hunk is copied in, so it does not change when files do), works offline, follows the system light or dark theme unless the reader picks one, and can be kept or shared as a file.
 
 ## Agent context file
 
@@ -622,11 +637,12 @@ The file is embedded in the binary (`internal/instructions`), versioned with the
 
 ## Implementation steps
 
-Three steps, each usable on its own: step 1 lets agents produce accurate review files, step 2 gives reviewers the views, step 3 polishes. Steps 1 and 2 are done; step 3 is partly done.
+Four steps, each usable on its own: step 1 lets agents produce accurate review files, step 2 gives reviewers the views, step 3 polishes, step 4 serves several reviews and the code around them. Steps 1, 2 and 4 are done; step 3 is partly done.
 
 1. **Validator binary.** Go module, embedded JSON Schema, `schema`, `languages`, `instructions`, `version`, and `validate`: schema rules, chain checks including `WORKTREE`, all reference types (`file`, `range`, `site`, `hunk`, `commit`), diff-level checks, the full code catalog, JSON and text output, exit codes. Fixture repos and golden tests per code. `TASK_REVIEW.md` embedded. Exit: an agent produces a file that validates on a real multi-repo change with uncommitted work.
 2. **`open` with views.** Embedded template, Cytoscape.js with ELK, Chroma highlighting; top bar and side panel, graph with repo grouping, flow lanes, diff map, claims panel, inspector; error banner for exit 1. Exit: a reviewer can validate a real change from the page alone.
 3. **Extras.** Done: per-commit filtering in the diff map; a release pipeline (`make release` and a tag-triggered GitHub Actions workflow, instead of GoReleaser) with install scripts and a skill (no Homebrew tap); `gather`, so the agent copies the repos block and the hunks instead of collecting them. Not done: side-by-side comparison of two review files.
+4. **Serve and Explorer.** `serve` for one review file or a folder of them with a review picker, and the Explorer view: whole repos when served, changed and referenced files in a static page, loaded only when opened. Exit: a reviewer reads a run's milestones one after the other from one server and browses the code of each at its own final state.
 
 ### Decisions
 

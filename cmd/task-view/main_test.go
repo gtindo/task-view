@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -542,5 +544,38 @@ func TestCommands(t *testing.T) {
 	var schema map[string]any
 	if err := json.Unmarshal(out.Bytes(), &schema); err != nil {
 		t.Fatalf("schema is not JSON: %v", err)
+	}
+}
+
+func TestServeRefusesBadInvocations(t *testing.T) {
+	empty := t.TempDir()
+	withReview := t.TempDir()
+	if err := os.WriteFile(filepath.Join(withReview, "change-a.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = busy.Close() }()
+
+	busyPort := strconv.Itoa(busy.Addr().(*net.TCPAddr).Port)
+
+	cases := []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"folder without reviews", []string{"serve", empty, "--no-browser"}, exitUsage},
+		{"two paths", []string{"serve", empty, withReview}, exitUsage},
+		{"unknown flag", []string{"serve", withReview, "--nope"}, exitUsage},
+		{"port taken", []string{"serve", withReview, "--no-browser", "--port", busyPort}, review.ExitEnv},
+	}
+	for _, testCase := range cases {
+		var out bytes.Buffer
+		if exit := run(testCase.args, &out, &out); exit != testCase.want {
+			t.Errorf("%s: exit %d, want %d\n%s", testCase.name, exit, testCase.want, out.String())
+		}
 	}
 }

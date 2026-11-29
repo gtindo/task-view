@@ -3,12 +3,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -16,10 +19,12 @@ import (
 	"strings"
 
 	"github.com/gtindo/task-view/internal/engine"
+	"github.com/gtindo/task-view/internal/gitx"
 	"github.com/gtindo/task-view/internal/instructions"
 	"github.com/gtindo/task-view/internal/langs"
 	"github.com/gtindo/task-view/internal/render"
 	"github.com/gtindo/task-view/internal/review"
+	"github.com/gtindo/task-view/internal/serve"
 )
 
 // version is set at release time with -ldflags.
@@ -34,11 +39,20 @@ const exitUsage = 2
 // page when --out is not given.
 const generatedDir = "generated"
 
+// reviewDir is the folder serve reads by default, under the current Git
+// root: where agents write their review files.
+const reviewDir = ".review"
+
+// defaultPortFlag marks --port as not given, so serve falls back from
+// serve.DefaultPort to a free port instead of insisting on one.
+const defaultPortFlag = -1
+
 const usage = `task-view — review views for the change a coding agent made on a task
 
 Usage:
   task-view validate <file> [--format text|json] [--scan-siblings]
   task-view open <file> [--out <path>] [--no-browser] [--scan-siblings]
+  task-view serve [<dir>|<file>] [--port <n>] [--no-browser] [--scan-siblings]
   task-view gather [<path>[=<base>]...] [--base <rev>] [--tip <rev>] [--context <path>]...
                    [--review <file>] [--lines <n>] [--max-hunk-lines <n>] [--format text|json]
   task-view schema
@@ -46,7 +60,7 @@ Usage:
   task-view instructions
   task-view version
 
-Exit codes (validate, open; gather uses 0, 2 and 3):
+Exit codes (validate, open; gather and serve use 0, 2 and 3):
   0  schema valid, no contradicted or unresolved references
   1  at least one contradicted or unresolved reference
   2  schema invalid or file unreadable
@@ -56,6 +70,7 @@ Exit codes (validate, open; gather uses 0, 2 and 3):
 const (
 	validateUsage = "usage: task-view validate <file> [--format text|json] [--scan-siblings]\n"
 	openUsage     = "usage: task-view open <file> [--out <path>] [--no-browser] [--scan-siblings]\n"
+	serveUsage    = "usage: task-view serve [<dir>|<file>] [--port <n>] [--no-browser] [--scan-siblings]\n"
 
 	scanSiblingsHelp = "also warn about dirty Git repos next to the listed repos"
 	// --no-sibling-scan predates the opt-in --scan-siblings; it is still
@@ -82,6 +97,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdOpen(rest, stdout, stderr)
 	case "gather":
 		return cmdGather(rest, stdout, stderr)
+	case "serve":
+		return cmdServe(rest, stdout, stderr)
 	case "schema":
 		emit(stdout, "%s", review.SchemaJSON)
 
@@ -364,6 +381,82 @@ func cmdOpen(args []string, stdout, stderr io.Writer) int {
 	}
 
 	return result.ExitCode
+}
+
+func cmdServe(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	port := flags.Int("port", defaultPortFlag, fmt.Sprintf("port to listen on (default %d or the next free one; 0 lets the system pick)", serve.DefaultPort))
+	noBrowser := flags.Bool("no-browser", false, "serve without opening the browser")
+	scanSiblings := flags.Bool("scan-siblings", false, scanSiblingsHelp)
+	flags.Bool("no-sibling-scan", false, noSiblingScanHelp)
+
+	positional, err := parseArgs(flags, args)
+	if err != nil || len(positional) > 1 {
+		emit(stderr, "%s", serveUsage)
+
+		return exitUsage
+	}
+
+	target := defaultReviewDir()
+	if len(positional) == 1 {
+		target = positional[0]
+	}
+
+	server, err := serve.New(serve.Options{
+		Path:         target,
+		Version:      version,
+		ScanSiblings: *scanSiblings,
+		Report:       textReport,
+	})
+	if err != nil {
+		emit(stderr, "cannot serve %s: %v\n%s", target, err, serveUsage)
+
+		return exitUsage
+	}
+
+	explicitPort := *port != defaultPortFlag
+	listener, err := serve.Listen(*port, explicitPort)
+	if err != nil {
+		emit(stderr, "cannot listen: %v\n", err)
+
+		return review.ExitEnv
+	}
+
+	address := "http://" + listener.Addr().String() + "/"
+	emit(stdout, "serving %s at %s (Ctrl-C stops)\n", target, address)
+
+	if !*noBrowser {
+		if err := openBrowser(address); err != nil {
+			emit(stderr, "cannot open browser: %v\n", err)
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	if err := server.Serve(ctx, listener); err != nil && !errors.Is(err, context.Canceled) {
+		emit(stderr, "server stopped: %v\n", err)
+
+		return review.ExitEnv
+	}
+
+	return review.ExitOK
+}
+
+// defaultReviewDir is .review/ under the current Git root, or under the
+// current directory outside Git.
+func defaultReviewDir() string {
+	workDir, err := os.Getwd()
+	if err != nil {
+		return reviewDir
+	}
+
+	if root, err := gitx.Toplevel(workDir); err == nil {
+		return filepath.Join(root, reviewDir)
+	}
+
+	return filepath.Join(workDir, reviewDir)
 }
 
 // openBrowser opens path with the platform's default handler without

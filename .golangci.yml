@@ -88,6 +88,15 @@ linters:
           deny:
             - pkg: github.com/gtindo/task-view/internal/fixture
               desc: fixture is for tests only
+        serve:
+          files:
+            - "**/internal/serve/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/gtindo/task-view/internal/gitx
+              desc: serve reads repos through engine, never Git directly
+            - pkg: github.com/gtindo/task-view/internal/fixture
+              desc: fixture is for tests only
 
   exclusions:
     rules:

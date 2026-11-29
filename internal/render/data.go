@@ -165,6 +165,8 @@ type viewData struct {
 	Warnings   []review.Finding      `json:"warnings"`
 	Counts     engine.Summary        `json:"counts"`
 	Unlisted   []engine.UnlistedRepo `json:"unlisted"`
+	// Served is set on a page a server draws, nil on the static page.
+	Served *Served `json:"served,omitempty"`
 }
 
 const (
@@ -194,12 +196,8 @@ type builder struct {
 	excerpts       map[string]*excerpt
 }
 
-func build(run *engine.Engine, version string) *viewData {
-	pageBuilder := &builder{
-		run:            run,
-		highlightCache: map[string][]string{},
-		excerpts:       map[string]*excerpt{},
-	}
+func (b *builder) build(version string) *viewData {
+	run := b.run
 	rev := run.Review
 	errs, warns := review.Split(run.Findings)
 
@@ -215,7 +213,7 @@ func build(run *engine.Engine, version string) *viewData {
 		Flows:      nonNil(rev.Flows),
 		Claims:     []claimView{},
 		Files:      []fileView{},
-		Excerpts:   pageBuilder.excerpts,
+		Excerpts:   b.excerpts,
 		Errors:     errs,
 		Warnings:   warns,
 		Counts:     run.Summary,
@@ -223,25 +221,25 @@ func build(run *engine.Engine, version string) *viewData {
 	}
 
 	for _, repoState := range run.Repos {
-		view.Repos = append(view.Repos, pageBuilder.repo(repoState))
+		view.Repos = append(view.Repos, b.repo(repoState))
 	}
 
 	for i, node := range rev.Nodes {
-		view.Nodes = append(view.Nodes, pageBuilder.node(node, run.NodeResults[i]))
+		view.Nodes = append(view.Nodes, b.node(node, run.NodeResults[i]))
 	}
 
 	for i, edge := range rev.Edges {
-		view.Edges = append(view.Edges, pageBuilder.edge(i, edge, run.EdgeResults[i]))
+		view.Edges = append(view.Edges, b.edge(i, edge, run.EdgeResults[i]))
 	}
 
 	for i, claim := range rev.Claims {
-		view.Claims = append(view.Claims, pageBuilder.claim(i, claim, run.ClaimResults[i]))
+		view.Claims = append(view.Claims, b.claim(i, claim, run.ClaimResults[i]))
 	}
 
 	for _, repoState := range run.Repos {
 		for i, coverage := range run.Coverage[repoState.Repo.ID] {
 			id := fmt.Sprintf("f:%s:%d", repoState.Repo.ID, i)
-			view.Files = append(view.Files, pageBuilder.file(repoState, coverage, id))
+			view.Files = append(view.Files, b.file(repoState, coverage, id))
 		}
 	}
 

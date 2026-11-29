@@ -18,6 +18,7 @@ export default [
         URLSearchParams: "readonly",
         NodeFilter: "readonly",
         navigator: "readonly",
+        fetch: "readonly",
         console: "readonly",
         getComputedStyle: "readonly",
         requestAnimationFrame: "readonly",

@@ -113,8 +113,11 @@ func TestGlobs(t *testing.T) {
 	}
 }
 
-func TestWorktreeChanged(t *testing.T) {
-	set := fixture.Build(t)
+// writeFixtureReview writes the fixture's accurate review where its review
+// file lives and returns that path.
+func writeFixtureReview(t *testing.T, set *fixture.Set) string {
+	t.Helper()
+
 	data, err := json.Marshal(set.Review())
 	if err != nil {
 		t.Fatal(err)
@@ -128,6 +131,60 @@ func TestWorktreeChanged(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
+
+	return path
+}
+
+func TestPaths(t *testing.T) {
+	set := fixture.Build(t)
+	run := Run(writeFixtureReview(t, set), Options{})
+
+	cases := []struct {
+		repo    string
+		want    []string
+		missing []string
+	}{
+		// WORKTREE: untracked files are in, the rename shows its new path,
+		// the deleted file and the review folder are out.
+		{"web", []string{"img.png", "src/a.test.ts", "src/a.ts", "src/new.ts", "src/renamed.ts", "src/untracked.ts"},
+			[]string{"src/old.ts", "src/ren.ts", ".review/change-fixture.json"}},
+		{"mock", []string{"handlers.ts"}, nil},
+		{"api", []string{"routes.ts"}, nil},
+	}
+	for _, testCase := range cases {
+		paths, err := run.Repo(testCase.repo).Paths()
+		if err != nil {
+			t.Fatalf("%s: %v", testCase.repo, err)
+		}
+
+		for _, want := range testCase.want {
+			if !slices.Contains(paths, want) {
+				t.Errorf("%s: %q missing from %q", testCase.repo, want, paths)
+			}
+		}
+
+		for _, missing := range testCase.missing {
+			if slices.Contains(paths, missing) {
+				t.Errorf("%s: %q listed in %q", testCase.repo, missing, paths)
+			}
+		}
+
+		if !slices.IsSorted(paths) {
+			t.Errorf("%s: not sorted: %q", testCase.repo, paths)
+		}
+	}
+}
+
+func TestWorktreePaths(t *testing.T) {
+	got := worktreePaths([]string{"a.ts", "gone.ts"}, []string{"new.ts"}, []string{"gone.ts"})
+	if want := []string{"a.ts", "new.ts"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestWorktreeChanged(t *testing.T) {
+	set := fixture.Build(t)
+	path := writeFixtureReview(t, set)
 
 	beforeWorktreeCheck = func() {
 		edited := []byte("changed while checking, longer content\n")

@@ -64,8 +64,11 @@ type RepoState struct {
 	// CommitLog describes the listed commits and the initial commit.
 	CommitLog map[string]gitx.CommitInfo
 
-	owners    lineOwners
-	cache     map[string]*Content
+	owners lineOwners
+	cache  map[string]*Content
+	// paths caches Paths: listing a whole tree is only worth doing once,
+	// and only when the Explorer asks for it.
+	paths     []string
 	stamps    map[string]stamp
 	reviewRel string // the review file, relative to this repo, when inside it
 }
@@ -165,6 +168,72 @@ func (s *RepoState) Read(state, path string) *Content {
 	s.cache[key] = content
 
 	return content
+}
+
+// Paths lists every file of the final state, sorted, without the review
+// file and its folder. It exists for the Explorer, which browses whole repos;
+// the checks never need it, so it runs only when asked.
+func (s *RepoState) Paths() ([]string, error) {
+	if s.paths != nil {
+		return s.paths, nil
+	}
+
+	if !s.OK {
+		return nil, fmt.Errorf("repo %q did not resolve", s.Repo.ID)
+	}
+
+	listed, err := s.finalPaths()
+	if err != nil {
+		return nil, err
+	}
+
+	s.paths = slices.DeleteFunc(listed, s.skipPath)
+	slices.Sort(s.paths)
+	s.paths = slices.Compact(s.paths)
+
+	return s.paths, nil
+}
+
+// Listed reports whether Paths has listed the final state yet: a server
+// lists a tree only when the Explorer asks, and its tests check that.
+func (s *RepoState) Listed() bool { return s.paths != nil }
+
+// finalPaths lists the final state's files with Git: the commit's tree, or
+// the tracked and untracked files of the working tree.
+func (s *RepoState) finalPaths() ([]string, error) {
+	if s.Final != review.Worktree {
+		return s.Git.TreePaths(s.Final)
+	}
+
+	tracked, err := s.Git.Tracked()
+	if err != nil {
+		return nil, err
+	}
+
+	untracked, err := s.Git.Untracked()
+	if err != nil {
+		return nil, err
+	}
+
+	var deleted []string
+	for _, fileDiff := range s.Files {
+		if fileDiff.Status == DiffDeleted {
+			deleted = append(deleted, fileDiff.OldPath)
+		}
+	}
+
+	return worktreePaths(tracked, untracked, deleted), nil
+}
+
+// worktreePaths is the working tree's file list: tracked and untracked
+// files, minus the files the change deletes, which the index still lists
+// until the deletion is staged.
+func worktreePaths(tracked, untracked, deleted []string) []string {
+	listed := slices.Concat(tracked, untracked)
+
+	return slices.DeleteFunc(listed, func(file string) bool {
+		return slices.Contains(deleted, file)
+	})
 }
 
 // readWorktree reads a file from disk, stamping it on first sight.

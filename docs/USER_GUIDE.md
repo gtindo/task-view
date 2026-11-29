@@ -214,6 +214,28 @@ task". The copy attached to each release matches that release. After you update
    account. It rewrites the task's file and you run `open` again for a fresh
    page.
 
+### Reviewing a long run milestone by milestone
+
+When an agent works through several milestones on its own and writes one
+review file per milestone, serve the folder instead of opening each file:
+
+```bash
+task-view serve .review/
+```
+
+It starts a local server on `127.0.0.1` (port 7420, or the next free one),
+opens the newest review and prints the address. The review picker in the top
+bar lists every review file of the folder, newest first; each review keeps
+its own read marks, and each one is read at its own final state, so an
+earlier milestone shows its code as it was then (when its commits are
+listed; a review that ends in uncommitted work only holds while that work is
+still there). Reloading a page checks its review again, and a review file
+added meanwhile shows up in the picker. `task-view serve <file>` serves one
+review. Stop the server with Ctrl-C.
+
+Keep the default port when you can: the browser keeps read marks per
+address, so the same port keeps them from one session to the next.
+
 ### Reviewing work that is already committed
 
 You can ask an agent to describe any existing commit, not only work it just
@@ -276,6 +298,7 @@ test result is always the agent's word.
 | **Diff map** | Check that nothing was left out. Every changed file has a bar showing its hunks: green covered by a node, amber partly covered, red not mentioned at all. Expand a file to read its hunks. "Needs attention" shows only files with gaps; the commit menu (or clicking a commit in the side panel) shows what each commit wrote. A file counts as reviewed once every node covering its hunks is read; mark a hunk no node covers with its own **Mark reviewed** button. The summary shows files reviewed and left to review, and **Hide reviewed** leaves only what you still have to read. |
 | **Claims** | Check statements you might doubt ("the index is unique", "import needs no change"). Expand a piece of evidence to see the exact code or commit it points at. |
 | **Docs & config** | Read the nodes that never link to code: documentation, and config files no code node uses. Listed by kind; click one to open it in the inspector. Only shown when the review has such nodes. |
+| **Explorer** | Read the code around the change as in an editor. Pick a file in the tree (folders with changes carry a dot, changed files their status letter); the file opens whole at the review's final state, on its first change, with changed lines tinted and a thin red mark where lines were removed. Click a changed line's number (or the mark) to unfold that change with the lines it replaced and the nodes that cover it; click again to fold it. **Changed only** (on by default) lists only changed files; turn it off to browse the rest. A served page lists every file of each repo and loads a file only when you open it; a page written by `open` holds the changed files and the files the account points at. **Open in Explorer** on a diff map file or the inspector's code box jumps to the file. |
 
 Read and reviewed marks are kept in your browser per review file, so they
 survive `task-view open` regenerating the page. A mark is dropped when the
@@ -296,7 +319,7 @@ code it covered changed since you read it.
 
 | Key | Action |
 | --- | --- |
-| `1` `2` `3` `4` `5` | Flows, Graph, Diff map, Claims, Docs & config |
+| `1` `2` `3` `4` `5` `6` | Flows, Graph, Diff map, Claims, Docs & config, Explorer |
 | `/` | Find a node (graph) |
 | `r` | Mark the selected node read or unread |
 | `[` | Hide or show the side panel |
@@ -307,6 +330,7 @@ code it covered changed since you read it.
 | Command | What it does |
 | --- | --- |
 | `task-view open <file> [--out <path>] [--no-browser]` | Check the file, write the HTML page and open it |
+| `task-view serve [<dir>\|<file>] [--port <n>] [--no-browser]` | Serve every review file of a folder (default `.review/`) from a local server, with a review picker; `--port` picks the port (`0`: any free one) |
 | `task-view validate <file> [--format text\|json]` | Check the file and print errors and warnings (`json` is for agents) |
 | `task-view gather [<path>[=<base>]...] [--base <rev>] [--tip <rev>] [--context <path>]` | Print what the agent describes: the repos and commits of a change and every changed file with its hunks. Read-only; for the agent |
 | `task-view instructions` | Print the agent instructions (`TASK_REVIEW.md`) |

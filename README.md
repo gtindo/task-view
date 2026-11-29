@@ -102,6 +102,14 @@ read the script before running it.
    If something looks wrong, ask the agent to revise the code or the account
    and run `open` again.
 
+   For a long run reviewed milestone by milestone, serve the whole folder
+   instead: every review file in it, one review picker, and a reload checks
+   the review again.
+
+   ```bash
+   task-view serve .review/
+   ```
+
 ### Teach your agent: as a skill (recommended)
 
 [`skills/task-review/SKILL.md`](skills/task-review/SKILL.md) is a ready-made
@@ -210,6 +218,15 @@ all. This is where you check that nothing was left out.
 
 ![The diff map: six changed files, all hunks covered by nodes](docs/images/diff-map.png)
 
+### Explorer
+
+The code as in an editor: a file tree per repo and the open file whole, at
+the review's final state, with changed lines tinted and a thin mark where
+lines were removed. Click a changed line's number to unfold that hunk's diff
+in place, with the nodes that cover it. A served page lists every file of the
+repo and loads each one when you open it; a page written by `open` holds the
+changed files and the files refs point at.
+
 ### Claims
 
 Statements a reviewer might doubt ("the tab survives a reload"), each with the
@@ -272,6 +289,7 @@ are in [bench/README.md](bench/README.md).
 | `task-view validate <file> [--format text\|json] [--scan-siblings]` | Schema, commit chain, reference and diff-level checks. Exit 0 ok, 1 contradicted/unresolved refs, 2 invalid file, 3 environment error |
 | `task-view gather [<path>[=<base>]...] [--base <rev>] [--tip <rev>] [--context <path>]... [--format text\|json]` | The evidence the agent describes: the `repos` block ready to paste and every changed file with its hunks in final-state lines. Read-only. Exit 0, 2 bad invocation, 3 environment or bad base |
 | `task-view open <file> [--out <path>] [--no-browser] [--scan-siblings]` | Same checks, then writes one offline HTML page (default `generated/<name>.html` next to the review file) and opens it. Exit 1 still renders the page, with a red banner |
+| `task-view serve [<dir>\|<file>] [--port <n>] [--no-browser] [--scan-siblings]` | Serves the views from a local server (127.0.0.1, port 7420 or the next free one) for every review file of the folder (default `.review/`), with a review picker; each page load checks its review again and the Explorer browses whole repos. Ctrl-C stops it |
 | `task-view schema` | JSON Schema of the review file |
 | `task-view languages` | Valid language names and their usual file patterns |
 | `task-view instructions` | The agent instructions for this binary's schema version |

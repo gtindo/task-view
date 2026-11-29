@@ -63,6 +63,7 @@
     commit: '<circle cx="12" cy="12" r="3.2"/><path d="M3 12h5.8M15.2 12H21"/>',
     repo: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>',
     file: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5z"/><path d="M14 2v6h6"/>',
+    folder: '<path d="M3 6.5A2.5 2.5 0 0 1 5.5 4H9l2 2.5h7.5A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/>',
     test: '<path d="M9 3h6M10 3v6.5L4.6 18.4A1.8 1.8 0 0 0 6.2 21h11.6a1.8 1.8 0 0 0 1.6-2.6L14 9.5V3"/><path d="M7 15h10"/>',
     component: '<path d="M21 16V8a2 2 0 0 0-1-1.7l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.7l7 4a2 2 0 0 0 2 0l7-4a2 2 0 0 0 1-1.7z"/><path d="M3.3 7 12 12l8.7-5M12 22V12"/>',
     code: '<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/>',
@@ -297,6 +298,18 @@
     inspectorWidth: +loadPref("cv-inspector-w", "0") || 0, // 0: CSS default
     codeMode: loadPref("cv-code", "diff") === "after" ? "after" : "diff",
     legend: loadPref("cv-legend", reviewData.nodes.length > LEGEND_FOLDED_ABOVE_NODES ? "0" : "1") === "1",
+    // The Explorer's open file and line, and what the reader folded: hunks
+    // unfolded in a file ("<file key>#<block>"), folders and repos.
+    explorer: {
+      repo: null,
+      path: null,
+      line: null,
+      changedOnly: true,
+      openHunks: new Set(),
+      openDirs: new Set(),
+      closedDirs: new Set(),
+      closedRepos: new Set(),
+    },
   };
   const VIEWS = [
     { id: "flows", label: "Flows", icon: "flows", count: () => reviewData.flows.length },
@@ -304,9 +317,17 @@
     { id: "diff", label: "Diff map", icon: "diff", count: () => reviewData.files.length },
     { id: "claims", label: "Claims", icon: "claims", count: () => reviewData.claims.length },
     { id: "other", label: "Docs & config", icon: "doc", count: () => nonCodeNodes().length },
+    { id: "explorer", label: "Explorer", icon: "folder", count: () => reviewData.files.length },
   ];
-  // The non-code tab only appears when the review has such nodes.
-  const isViewShown = (view) => view.id !== "other" || view.count() > 0;
+
+  // The non-code tab only appears when the review has such nodes, the
+  // Explorer when it has files to show.
+  function isViewShown(view) {
+    if (view.id === "other") return view.count() > 0;
+    if (view.id === "explorer") return hasExplorerFiles();
+
+    return true;
+  }
 
   function readHash() {
     const params = new URLSearchParams(location.hash.slice(1));
@@ -316,6 +337,14 @@
 
     state.focus = typedId(params.get("focus"));
     state.selection = typedId(params.get("sel"));
+
+    const file = typedId(params.get("file"));
+
+    if (file) {
+      state.explorer.repo = file.type;
+      state.explorer.path = file.id;
+      state.explorer.line = +params.get("line") || null;
+    }
   }
 
   // "node:fn-a" as {type: "node", id: "fn-a"}, or null.
@@ -333,6 +362,10 @@
     params.set("view", state.view);
     if (state.focus) params.set("focus", `${state.focus.type}:${state.focus.id}`);
     if (state.selection && state.selection.type !== "findings") params.set("sel", `${state.selection.type}:${state.selection.id}`);
+    if (state.view === "explorer" && state.explorer.path) {
+      params.set("file", `${state.explorer.repo}:${state.explorer.path}`);
+      if (state.explorer.line) params.set("line", state.explorer.line);
+    }
     history.replaceState(null, "", "#" + params.toString());
   }
 
@@ -508,7 +541,7 @@
         el("span", { class: "sep" }, "/"),
         el("span", { class: "path", title: reviewData.reviewPath }, repoNames),
         el("span", { class: "sep" }, "/"),
-        el("span", { class: "path", title: reviewData.reviewPath }, reviewData.reviewName)),
+        reviewPicker() || el("span", { class: "path", title: reviewData.reviewPath }, reviewData.reviewName)),
       el("div", { class: "spacer" }),
       el("div", { class: "pills" },
         pill("ok", "checkcircle", counts.verified, "verified", () => openFindings("all"), "References the tool resolved and checked"),
@@ -543,6 +576,27 @@
           render();
         },
       }));
+  }
+
+  const EXIT_MARK = { 0: "✓", 1: "✗" };
+
+  // The served reviews, newest first, when the server holds more than one;
+  // each review is its own page, so picking one navigates to it.
+  function reviewPicker() {
+    if (!servedInfo || servedInfo.reviews.length < 2) return null;
+
+    const option = (review) => {
+      const mark = review.exitCode == null ? "·" : EXIT_MARK[review.exitCode] || "✗";
+
+      return el("option", { value: review.url, selected: review.name === servedInfo.current, title: review.summary },
+        `${mark} ${review.name}${review.summary ? " — " + review.summary : ""}`);
+    };
+
+    return el("select", {
+      class: "select review-picker",
+      title: "Reviews on this server, newest first (✓ checked clean, ✗ with errors, · not checked yet)",
+      onchange: (event) => location.assign(event.target.value),
+    }, servedInfo.reviews.map(option));
   }
 
   function updateReadPill() {
@@ -900,7 +954,7 @@
     viewEl.scrollTop = 0;
     toolbarEl.innerHTML = "";
 
-    const renderers = { graph: graphView, flows: flowsView, diff: diffView, claims: claimsView, other: otherView };
+    const renderers = { graph: graphView, flows: flowsView, diff: diffView, claims: claimsView, other: otherView, explorer: explorerView };
 
     renderers[state.view]();
   }
@@ -2537,7 +2591,16 @@
         el("div", { class: "track", style: { flex: 1 } }, trackSegments(file))),
       el("div", { class: "fnums" },
         isReviewed ? el("span", { class: "rd", title: "Reviewed", html: icon("checkcircle", "sm") }) : null,
-        el("span", { class: "plus" }, `+${file.added}`), " ", el("span", { class: "minus" }, `−${file.removed}`)));
+        el("span", { class: "plus" }, `+${file.added}`), " ", el("span", { class: "minus" }, `−${file.removed}`),
+        el("button", {
+          class: "icon-btn ex-open",
+          title: "Open in Explorer",
+          html: icon("folder", "sm"),
+          onclick: (event) => {
+            event.stopPropagation();
+            openInExplorer(file.repo, file.path, file.hunks.length ? file.hunks[0].newStart || null : null);
+          },
+        })));
 
     if (!isOpen) return [row];
 
@@ -2753,6 +2816,12 @@
       excerpt.oldPath ? el("span", { class: "badge renamed", title: "Renamed from " + excerpt.oldPath }, "renamed") : null,
       el("span", { class: "badge mono", title: STATE_KIND_LABEL[excerpt.stateKind] || "" }, `${stateLabel}`),
       el("span", { class: "badge" }, excerpt.language || "plain text"),
+      hasExplorerFiles() ? el("button", {
+        class: "icon-btn",
+        title: "Open in Explorer",
+        html: icon("folder", "sm"),
+        onclick: () => openInExplorer(excerpt.repo, excerpt.file, ref && (ref.line || (ref.lines && ref.lines[0]))),
+      }) : null,
       el("button", {
         class: "icon-btn copy",
         title: "Copy path",
@@ -3379,6 +3448,427 @@
       el("div", { class: "msg" }, finding.message),
       finding.hint ? el("div", { class: "hint" }, "Hint: ", finding.hint) : null,
       target ? el("div", { class: "go" }, el("button", { class: "link", onclick: target.go }, target.label + " →")) : null);
+  }
+
+  // ── Explorer ───────────────────────────────────────────────
+  // The Explorer never slows the first view: a static page parses its
+  // embedded files on first use, and a served page asks its server for a
+  // repo's tree and a file's rows only when they are shown.
+  const servedInfo = reviewData.served || null;
+  let embeddedFiles = null;
+
+  function explorerEmbedded() {
+    if (embeddedFiles) return embeddedFiles;
+
+    const block = document.getElementById("explorer-data");
+
+    embeddedFiles = (block && JSON.parse(block.textContent)) || {};
+
+    return embeddedFiles;
+  }
+
+  const explorerKey = (repo, path) => repo + "\u0000" + path;
+  // Cheap enough for the tab bar: a static page embeds the changed files and
+  // the files refs point at, so it has some when either list is non-empty.
+  const hasExplorerFiles = () => Boolean(servedInfo) || reviewData.files.length > 0 || Object.keys(reviewData.excerpts).length > 0;
+
+  // Fetched trees and files of a served page, by repo and by explorerKey:
+  // {loading: true}, {data}, or {error, gone}.
+  const explorerTrees = new Map();
+  const explorerFiles = new Map();
+
+  const HTTP_GONE = 410;
+
+  // Fetches path relative to the page into cache[key], then calls redraw if
+  // the Explorer is still the view; a 410 means the page shows an older run.
+  function explorerFetch(cache, key, path, redraw) {
+    if (cache.has(key)) return;
+
+    cache.set(key, { loading: true });
+    fetch(`./${encodeURIComponent(servedInfo.runId)}/${path}`)
+      .then((response) => {
+        if (response.ok) return response.json().then((data) => ({ data }));
+
+        return response.text().then((text) => ({ error: text.trim() || response.statusText, gone: response.status === HTTP_GONE }));
+      })
+      .catch((error) => ({ error: String(error) }))
+      .then((entry) => {
+        cache.set(key, entry);
+        if (state.view === "explorer") redraw();
+      });
+  }
+
+  // A repo's changed files with their diff status, deleted files included.
+  function changedFiles(repo) {
+    return new Map(reviewData.files.filter((file) => file.repo === repo).map((file) => [file.path, file.status]));
+  }
+
+  // The paths the tree lists for a repo, or null while a served tree loads.
+  function explorerPaths(repo) {
+    const changed = changedFiles(repo);
+
+    if (state.explorer.changedOnly) return [...changed.keys()];
+    if (!servedInfo) {
+      const embedded = Object.values(explorerEmbedded()).filter((file) => file.repo === repo).map((file) => file.path);
+
+      return [...new Set([...changed.keys(), ...embedded])];
+    }
+
+    const tree = explorerTrees.get(repo);
+
+    if (!tree || !tree.data) return null;
+
+    return [...new Set([...tree.data.paths, ...Object.keys(tree.data.changed)])];
+  }
+
+  // Nests repo-relative paths into folders, each {name, path, dirs, files}
+  // with folders and files sorted by name.
+  function buildTree(paths) {
+    const root = { name: "", path: "", dirs: new Map(), files: [] };
+
+    [...paths].sort().forEach((path) => {
+      const parts = path.split("/");
+      const folder = parts.slice(0, -1).reduce((parent, part, i) => {
+        if (!parent.dirs.has(part)) parent.dirs.set(part, { name: part, path: parts.slice(0, i + 1).join("/") + "/", dirs: new Map(), files: [] });
+
+        return parent.dirs.get(part);
+      }, root);
+
+      folder.files.push(path);
+    });
+
+    return root;
+  }
+
+  // Every folder prefix ("src/", "src/ui/") holding a changed file.
+  function changedFolders(changed) {
+    return new Set([...changed.keys()].flatMap((path) => {
+      const parts = path.split("/").slice(0, -1);
+
+      return parts.map((_, i) => parts.slice(0, i + 1).join("/") + "/");
+    }));
+  }
+
+  const isSelectedFile = (repo, path) => state.explorer.repo === repo && state.explorer.path === path;
+
+  // Changed-only trees are small, so their folders start open; a whole repo
+  // starts folded, except down to the open file.
+  function isDirOpen(repo, folder) {
+    const key = repo + ":" + folder.path;
+    const holdsSelection = state.explorer.repo === repo && (state.explorer.path || "").startsWith(folder.path);
+
+    if (state.explorer.changedOnly) return !state.explorer.closedDirs.has(key);
+
+    return state.explorer.openDirs.has(key) || (holdsSelection && !state.explorer.closedDirs.has(key));
+  }
+
+  function toggleDir(repo, folder) {
+    const key = repo + ":" + folder.path;
+    const isOpen = isDirOpen(repo, folder);
+
+    state.explorer.openDirs.delete(key);
+    state.explorer.closedDirs.delete(key);
+    if (isOpen) state.explorer.closedDirs.add(key);
+    else state.explorer.openDirs.add(key);
+    renderExplorerTree();
+  }
+
+  const TREE_INDENT_PX = 14;
+  const TREE_BASE_PX = 10;
+
+  // One folder level; its sub-folders are drawn only once opened.
+  function treeLevel(repo, folder, changed, folders, depth) {
+    const indent = { paddingLeft: TREE_BASE_PX + depth * TREE_INDENT_PX + "px" };
+    const dirRows = [...folder.dirs.values()].sort((left, right) => left.name.localeCompare(right.name)).flatMap((child) => {
+      const isOpen = isDirOpen(repo, child);
+      const row = el("button", { class: "ex-row ex-dir" + (isOpen ? " open" : ""), style: indent, onclick: () => toggleDir(repo, child) },
+        el("span", { class: "chev", html: icon("chevron", "sm") }),
+        el("span", { class: "ex-name" }, child.name),
+        folders.has(child.path) ? el("span", { class: "ex-dot", title: "Holds changed files" }) : null);
+
+      return isOpen ? [row, ...treeLevel(repo, child, changed, folders, depth + 1)] : [row];
+    });
+    const fileRows = folder.files.map((path) => {
+      const status = changed.get(path);
+
+      return el("button", {
+        class: "ex-row ex-file" + (isSelectedFile(repo, path) ? " on" : "") + (status === "deleted" ? " gone" : ""),
+        style: indent,
+        title: path,
+        onclick: () => openInExplorer(repo, path, null),
+      },
+      el("span", { class: "ex-ic", html: icon("file", "sm") }),
+      el("span", { class: "ex-name" }, basename(path)),
+      status ? el("span", { class: "fstat " + status, title: CHANGE_LABEL[status] }, STATUS_LETTER[status]) : null);
+    });
+
+    return [...dirRows, ...fileRows];
+  }
+
+  function repoTree(repo) {
+    const isOpen = !state.explorer.closedRepos.has(repo.id);
+    const changed = changedFiles(repo.id);
+    const head = el("button", {
+      class: "ex-repo" + (isOpen ? " open" : ""),
+      onclick: () => {
+        if (isOpen) state.explorer.closedRepos.add(repo.id);
+        else state.explorer.closedRepos.delete(repo.id);
+        renderExplorerTree();
+      },
+    },
+    el("span", { class: "chev", html: icon("chevron", "sm") }),
+    el("span", { class: "ex-name" }, repo.id),
+    repo.role === "context" ? el("span", { class: "badge" }, "context") : null,
+    el("span", { class: "badge mono" }, repo.worktree ? "worktree" : shortSha((repo.commits[0] || {}).sha)));
+
+    if (!isOpen) return [head];
+
+    const paths = explorerPaths(repo.id);
+
+    if (!paths) {
+      explorerFetch(explorerTrees, repo.id, "tree?repo=" + encodeURIComponent(repo.id), renderExplorerTree);
+
+      const tree = explorerTrees.get(repo.id);
+      const message = tree && tree.error ? tree.error : "Listing files…";
+
+      return [head, el("div", { class: "ex-note" + (tree && tree.error ? " bad" : "") }, message)];
+    }
+    if (!paths.length) return [head, el("div", { class: "ex-note" }, state.explorer.changedOnly ? "No changed files." : "No files.")];
+
+    return [head, ...treeLevel(repo.id, buildTree(paths), changed, changedFolders(changed), 0)];
+  }
+
+  let explorerTreeEl = null;
+  let explorerFileEl = null;
+
+  function renderExplorerTree() {
+    if (!explorerTreeEl) return;
+
+    const scroll = explorerTreeEl.scrollTop;
+
+    explorerTreeEl.innerHTML = "";
+    reviewData.repos.filter((repo) => repo.ok).forEach((repo) => explorerTreeEl.append(...repoTree(repo)));
+    explorerTreeEl.scrollTop = scroll;
+  }
+
+  function openInExplorer(repo, path, line) {
+    state.explorer.repo = repo;
+    state.explorer.path = path;
+    state.explorer.line = line;
+    state.explorer.closedRepos.delete(repo);
+    if (state.view === "explorer") renderView();
+    else setView("explorer");
+    writeHash();
+  }
+
+  // The open file: {file}, {loading}, {error, gone}, or null for none.
+  function explorerFile() {
+    const { repo, path } = state.explorer;
+
+    if (!repo || !path) return null;
+
+    const key = explorerKey(repo, path);
+
+    if (!servedInfo) {
+      const file = explorerEmbedded()[key];
+
+      return file ? { file } : { error: "This page holds only the changed files and the files refs point at; serve the review to browse every file." };
+    }
+
+    explorerFetch(explorerFiles, key, "file?repo=" + encodeURIComponent(repo) + "&path=" + encodeURIComponent(path), () => renderExplorerFile(true));
+
+    const entry = explorerFiles.get(key);
+
+    return entry.data ? { file: entry.data } : entry;
+  }
+
+  // Splits a file's rows into runs of context rows and runs of added and
+  // removed rows; each change run is one block the reader unfolds, and
+  // index numbers the change blocks in order.
+  function changeBlocks(rows) {
+    const blocks = [];
+
+    for (const row of rows) {
+      const isChange = row.t === "add" || row.t === "del";
+      const last = blocks[blocks.length - 1];
+
+      if (last && last.change === isChange) last.rows.push(row);
+      else blocks.push({ change: isChange, rows: [row] });
+    }
+
+    let changeCount = 0;
+
+    return blocks.map((block) => ({ ...block, index: block.change ? changeCount++ : -1 }));
+  }
+
+  // The diff map hunks a change block shows, matched by line numbers.
+  function blockHunks(file, block) {
+    const diffFile = reviewData.files.find((candidate) => candidate.repo === file.repo && candidate.path === file.path);
+
+    if (!diffFile) return [];
+
+    const inSpan = (line, start, count) => line >= start && line < start + count;
+
+    return diffFile.hunks.filter((hunk) => block.rows.some((row) => (row.t === "add" && inSpan(row.n, hunk.newStart, hunk.newCount)) ||
+      (row.t === "del" && inSpan(row.o, hunk.oldStart, hunk.oldCount))));
+  }
+
+  const EXPLORER_FLASH_MS = 1600;
+
+  function explorerCode(file) {
+    const blocks = changeBlocks(file.rows);
+    const blockKey = (block) => explorerKey(file.repo, file.path) + "#" + block.index;
+    const lineCell = (row, block) => {
+      const number = row.t === "del" ? row.o : row.n;
+
+      if (!block.change) return `<td class="ln" data-line="${number}">${number || ""}</td>`;
+
+      return `<td class="ln ex-hit" data-block="${block.index}" data-line="${number || ""}" title="Show this change">${number || ""}</td>`;
+    };
+    const codeRowHTML = (row, block) => `<tr class="${row.t}">${lineCell(row, block)}<td class="cd">${row.h || " "}</td></tr>`;
+    const rowsHTML = blocks.map((block) => {
+      if (!block.change) return block.rows.map((row) => codeRowHTML(row, block)).join("");
+
+      const removedCount = block.rows.filter((row) => row.t === "del").length;
+
+      if (!state.explorer.openHunks.has(blockKey(block))) {
+        const marker = removedCount
+          ? `<tr class="ex-cut"><td class="ln ex-hit" data-block="${block.index}" title="${plural(removedCount, "line")} removed here: show the change"></td><td class="cd"></td></tr>`
+          : "";
+
+        return marker + block.rows.filter((row) => row.t === "add").map((row) => codeRowHTML(row, block)).join("");
+      }
+
+      const headCell = `<tr class="ex-hunk-head"><td class="ln ex-hit" data-block="${block.index}" title="Hide this change"></td><td class="cd" data-head="${block.index}"></td></tr>`;
+
+      return headCell + block.rows.map((row) => codeRowHTML(row, block)).join("");
+    }).join("");
+    const tbody = el("tbody", { html: rowsHTML });
+
+    // The unfolded hunk heads carry live controls (node chips, inspector link).
+    tbody.querySelectorAll("[data-head]").forEach((cell) => {
+      const block = blocks.find((candidate) => candidate.change && candidate.index === +cell.dataset.head);
+      const hunks = blockHunks(file, block);
+      const nodeIds = [...new Set(hunks.flatMap((hunk) => hunk.nodes))];
+
+      const chips = nodeIds.length
+        ? nodeIds.map((id) => nodeChip(nodeById.get(id)))
+        : [el("span", { class: "muted" }, hunks.length ? "No node covers this change" : "")];
+      const inspectorLinks = hunks.map((hunk) => el("button", {
+        class: "icon-btn",
+        title: "Open in inspector",
+        html: icon("arrow", "sm"),
+        onclick: () => select({ type: "hunk", id: hunk.id }),
+      }));
+
+      cell.append(el("span", { class: "rng" }, hunks.map(hunkRange).join(", ") || "change"), ...chips, ...inspectorLinks);
+    });
+    tbody.addEventListener("click", (event) => {
+      const hit = event.target.closest(".ex-hit");
+
+      if (!hit) return;
+
+      const key = explorerKey(file.repo, file.path) + "#" + hit.dataset.block;
+
+      if (state.explorer.openHunks.has(key)) state.explorer.openHunks.delete(key);
+      else state.explorer.openHunks.add(key);
+      if (hit.dataset.line) state.explorer.line = +hit.dataset.line;
+      writeHash();
+      renderExplorerFile(false);
+    });
+
+    return el("table", { class: "code after ex-code" }, tbody);
+  }
+
+  // Draws the open file; scrollToLine moves to state.explorer.line, else the
+  // pane keeps its scroll position.
+  function renderExplorerFile(scrollToLine) {
+    if (!explorerFileEl) return;
+
+    const scroll = explorerFileEl.scrollTop;
+    const entry = explorerFile();
+
+    explorerFileEl.innerHTML = "";
+    if (!entry) {
+      explorerFileEl.appendChild(el("div", { class: "empty" }, el("div", null, htmlFragment(icon("file")), el("div", null, "Pick a file in the tree."))));
+
+      return;
+    }
+    if (entry.loading) {
+      explorerFileEl.appendChild(el("div", { class: "ex-note" }, "Loading " + state.explorer.path + "…"));
+
+      return;
+    }
+    if (entry.error) {
+      explorerFileEl.appendChild(el("div", { class: "ex-note bad" }, entry.error,
+        entry.gone ? el("button", { class: "link", onclick: () => location.reload() }, " Reload →") : null));
+
+      return;
+    }
+
+    const { file } = entry;
+    const isWorktree = file.state === "WORKTREE";
+    const head = el("div", { class: "code-head ex-head", html: icon("file", "sm") },
+      el("span", { class: "fp", title: `${file.repo}: ${file.path}` }, `${file.repo} › ${file.path}`),
+      file.status ? el("span", { class: "fstat " + file.status, title: CHANGE_LABEL[file.status] }, STATUS_LETTER[file.status]) : null,
+      file.oldPath ? el("span", { class: "badge renamed", title: "Renamed from " + file.oldPath }, "renamed") : null,
+      el("span", { class: "badge mono", title: file.status === "deleted" ? "initial state" : "final state" }, isWorktree ? "worktree" : shortSha(file.state)),
+      el("span", { class: "badge" }, file.language || "plain text"),
+      el("button", {
+        class: "icon-btn copy",
+        title: "Copy path",
+        html: icon("copy", "sm"),
+        onclick: () => navigator.clipboard && navigator.clipboard.writeText(file.path),
+      }));
+
+    explorerFileEl.appendChild(head);
+    if (file.changedSinceRun) {
+      explorerFileEl.appendChild(el("div", { class: "ex-note warn" }, "This file changed on disk after the checks ran; reload to check it again.",
+        el("button", { class: "link", onclick: () => location.reload() }, " Reload →")));
+    }
+    if (file.note) {
+      explorerFileEl.appendChild(el("div", { class: "code-note" }, file.note));
+
+      return;
+    }
+
+    explorerFileEl.appendChild(explorerCode(file));
+    if (file.truncated) explorerFileEl.appendChild(el("div", { class: "trunc" }, `Showing the first ${plural(file.rows.length, "row")}.`));
+    if (!scrollToLine) {
+      explorerFileEl.scrollTop = scroll;
+
+      return;
+    }
+
+    // A file opened without a line opens on its first change.
+    const target = state.explorer.line
+      ? explorerFileEl.querySelector(`[data-line="${state.explorer.line}"]`)
+      : explorerFileEl.querySelector(".ex-hit");
+
+    if (!target) return;
+
+    target.parentElement.scrollIntoView({ block: "center" });
+    if (state.explorer.line) target.parentElement.animate([{ background: "var(--accent-soft)" }, { background: "transparent" }], { duration: EXPLORER_FLASH_MS });
+  }
+
+  function explorerView() {
+    toolbarEl.appendChild(el("label", { class: "toggle", title: "List only the files the change touches" },
+      el("input", {
+        type: "checkbox",
+        checked: state.explorer.changedOnly,
+        onchange: (event) => {
+          state.explorer.changedOnly = event.target.checked;
+          renderExplorerTree();
+        },
+      }),
+      el("span", { class: "sw" }),
+      "Changed only"));
+
+    explorerTreeEl = el("nav", { class: "ex-tree" });
+    explorerFileEl = el("section", { class: "ex-file-pane" });
+    viewEl.appendChild(el("div", { class: "explorer" }, explorerTreeEl, explorerFileEl));
+    renderExplorerTree();
+    renderExplorerFile(true);
   }
 
   // ── Keyboard ───────────────────────────────────────────────

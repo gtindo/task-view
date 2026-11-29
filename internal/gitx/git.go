@@ -169,7 +169,23 @@ func (r Repo) Status() ([]StatusEntry, error) {
 
 // Untracked lists untracked files that are not ignored.
 func (r Repo) Untracked() ([]string, error) {
-	out, err := r.run("ls-files", "--others", "--exclude-standard", "-z")
+	return r.paths("ls-files", "--others", "--exclude-standard", "-z")
+}
+
+// Tracked lists the files in the index, the tracked files of the working
+// tree (a tracked file deleted on disk is still listed).
+func (r Repo) Tracked() ([]string, error) {
+	return r.paths("ls-files", "-z")
+}
+
+// TreePaths lists every file of a commit, whatever the current directory.
+func (r Repo) TreePaths(sha string) ([]string, error) {
+	return r.paths("ls-tree", "-r", "-z", "--name-only", "--full-tree", sha)
+}
+
+// paths runs a listing command whose output is NUL-separated paths.
+func (r Repo) paths(args ...string) ([]string, error) {
+	out, err := r.run(args...)
 	if err != nil {
 		return nil, err
 	}

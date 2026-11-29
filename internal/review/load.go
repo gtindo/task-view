@@ -546,7 +546,7 @@ func checkRefs(refs []RefLoc, repoIDs map[string]bool) []Finding {
 				fmt.Sprintf("no repo with id %q", ref.Repo), "use an id from `repos`, or list the repo"))
 		}
 
-		hasUncleanPath := ref.File != "" && !cleanPath(ref.File)
+		hasUncleanPath := ref.File != "" && !CleanPath(ref.File)
 		if hasUncleanPath {
 			findings = append(findings, NewFinding("bad_path", location.Path+"/file",
 				fmt.Sprintf("%q is not a clean repo-relative POSIX path", ref.File),
@@ -569,10 +569,11 @@ func checkRefs(refs []RefLoc, repoIDs map[string]bool) []Finding {
 	return findings
 }
 
-// cleanPath reports whether path is relative to the repo root, uses forward
+// CleanPath reports whether path is relative to the repo root, uses forward
 // slashes and has no `.`, `..` or empty segments that could alias another
-// file or leave the repo.
-func cleanPath(path string) bool {
+// file or leave the repo. Refs must use clean paths (`bad_path`), and a
+// server asked for a file by path applies the same rule.
+func CleanPath(path string) bool {
 	isAbsolute := strings.HasPrefix(path, "/")
 	hasBackslash := strings.Contains(path, `\`)
 	leavesDirectory := parentDirSegment.MatchString(path)

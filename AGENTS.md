@@ -12,7 +12,9 @@ behaviour. `README.md` describes layout and commands.
   project tooling.
 - Every finding uses a code from the catalog in `internal/review/findings.go`
   and carries a hint written for an agent to act on.
-- The page is one offline HTML file: no network at view time.
+- The page `open` writes is one offline HTML file: no network at view time.
+  A page `serve` draws fetches only from its own loopback server, and the
+  Explorer loads nothing until its tab is opened.
 - `TASK_REVIEW.md` in `internal/instructions` is the agent context file from
   the spec; keep it in sync with the schema version.
 - `make check` (vet, lint, test) must pass. Lint enforces most of the code
@@ -40,8 +42,8 @@ behaviour. `README.md` describes layout and commands.
 
 `gitx`, `langs` and `instructions` depend on nothing internal; `review` →
 `langs`; `engine` → `review`, `gitx`, `langs`; `render` → `engine`, `review`,
-`gitx`, `langs`; `fixture` is for tests only; `cmd/task-view` wires
-everything. Only `gitx` runs Git: `os/exec` is allowed in `gitx`, `fixture`
+`gitx`, `langs`; `serve` → `engine`, `render`, `review` (never `gitx`);
+`fixture` is for tests only; `cmd/task-view` wires everything. Only `gitx` runs Git: `os/exec` is allowed in `gitx`, `fixture`
 and `cmd/task-view` (to open the browser) and nowhere else.
 
 `bench/` is a separate Go module, outside these boundaries and the lint
