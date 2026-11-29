@@ -2029,7 +2029,10 @@
     const structure = flowStructure(flow);
 
     if (typeof ELK === "undefined") {
-      card.appendChild(linearLane(structure));
+      const lane = linearLane(structure);
+
+      card.appendChild(lane);
+      Promise.resolve().then(() => keepLaneScroll(lane, flow.id));
 
       return card;
     }
@@ -2062,7 +2065,19 @@
   // Laid-out positions by flow, so redrawing a flow (a read mark changed)
   // places its cards at once instead of flickering through a new layout.
   const flowLayouts = new Map();
+  // The reviewer's horizontal position in each flow's lane, by flow id.
+  // Every read mark redraws the lanes, and a redrawn lane must open where
+  // the reviewer left it rather than back at the flow's entry.
+  const laneScrolls = new Map();
   let elkEngine = null;
+
+  // Puts the lane back where the reviewer left it and records where they
+  // scroll it next. Called once the lane has its full width: a narrower lane
+  // would clamp the position.
+  function keepLaneScroll(lane, flowId) {
+    lane.scrollTo({ left: laneScrolls.get(flowId) || 0 });
+    lane.addEventListener("scroll", () => laneScrolls.set(flowId, lane.scrollLeft), { passive: true });
+  }
 
   // ELK graph ids are namespaced: a node id and an edge id may be equal.
   const flowNodeKey = (id) => "n:" + id;
@@ -2124,7 +2139,10 @@
         flowLayouts.set(layoutKey, await elkEngine.layout(flowElkGraph(structure, sizes)));
       }
     } catch {
-      lane.replaceWith(linearLane(structure));
+      const fallback = linearLane(structure);
+
+      lane.replaceWith(fallback);
+      keepLaneScroll(fallback, flow.id);
 
       return;
     }
@@ -2134,6 +2152,7 @@
 
     drawFlowLayout(canvas, cards, structure, flowLayouts.get(layoutKey));
     canvas.classList.remove("pending");
+    keepLaneScroll(lane, flow.id);
   }
 
   function drawFlowLayout(canvas, cards, structure, layout) {
