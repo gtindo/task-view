@@ -1,5 +1,7 @@
 # Builds the release binaries and publishes a GitHub release when a version
-# tag (v1.2.3, v1.2.3-rc.1) is pushed. Pushes to branches never run it.
+# tag (v1.2.3, v1.2.3-rc.1) is pushed. Pushes to branches never run it. The
+# release notes are docs/releases/<tag>.md, when the tag has one, followed by
+# the notes GitHub generates (the compare link).
 name: release
 
 on:
@@ -38,7 +40,15 @@ jobs:
           prerelease=""
           case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
 
+          # gh prepends written notes to the generated ones; a tag without a
+          # notes file (a quick patch) gets the generated notes alone.
+          notes=""
+          if [ -f "docs/releases/$GITHUB_REF_NAME.md" ]; then
+            notes="--notes-file docs/releases/$GITHUB_REF_NAME.md"
+          fi
+
           gh release create "$GITHUB_REF_NAME" release/* \
             --title "$GITHUB_REF_NAME" \
             --generate-notes \
+            $notes \
             $prerelease

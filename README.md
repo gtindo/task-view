@@ -386,8 +386,13 @@ Windows (amd64) and macOS (Intel, Apple silicon), and publishes the binaries,
 `SHA256SUMS`, the guides and the skill as a GitHub release. Tags with a
 suffix (`v0.2.0-rc.1`) are marked as pre-releases.
 
+Write the release notes in `docs/releases/<tag>.md` (for example
+`docs/releases/v0.2.0.md`) and commit them before tagging: the release shows
+them above the notes GitHub generates. A tag without a notes file gets the
+generated notes alone.
+
 ```bash
-git tag v0.2.0
+git tag -a v0.2.0 -m "task-view 0.2.0"
 git push origin v0.2.0
 ```
 
