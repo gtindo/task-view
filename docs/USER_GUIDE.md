@@ -302,7 +302,9 @@ test result is always the agent's word.
 
 Read and reviewed marks are kept in your browser per review file, so they
 survive `task-view open` regenerating the page. A mark is dropped when the
-code it covered changed since you read it.
+code it covered changed since you read it. Marking, folding or opening
+something never moves you: every list, the inspector and the side panel stay
+where you scrolled them.
 
 ### Findings worth your attention
 

@@ -503,8 +503,12 @@
     app.appendChild(bodyEl);
 
     renderTabs();
-    renderView();
+
+    const settled = renderView();
+
     renderInspector();
+
+    return settled;
   }
 
   const THEME_ICON = { auto: "monitor", light: "sun", dark: "moon" };
@@ -573,7 +577,7 @@
         html: icon(THEME_ICON[state.theme]),
         onclick: () => {
           state.theme = NEXT_THEME[state.theme];
-          render();
+          keepScroll(render);
         },
       }));
   }
@@ -606,13 +610,56 @@
     readPillEl.innerHTML = `${icon("check", "sm")}<b>${readCount}/${reviewData.nodes.length}</b><span>read</span>`;
   }
 
+  // Runs redraw, which rebuilds panes and may return a promise that settles
+  // once their content is laid out, and leaves every pane marked data-scroll,
+  // and the page itself, where the reader had scrolled it. A rebuilt pane
+  // carrying the same key shows the same content, so the reader expects to
+  // stay where they were.
+  function keepScroll(redraw) {
+    // A narrow viewport scrolls the whole page instead of the panes.
+    const page = document.scrollingElement;
+    const scrollPanes = () => [page, ...app.querySelectorAll("[data-scroll]")];
+    const paneKey = (pane) => (pane === page ? "page" : pane.dataset.scroll);
+    const placeByKey = new Map(scrollPanes().map((pane) => [paneKey(pane), {
+      top: pane.scrollTop,
+      left: pane.scrollLeft,
+      height: pane.scrollHeight,
+    }]));
+    const settled = redraw();
+    const keptPanes = scrollPanes().filter((pane) => placeByKey.has(paneKey(pane))).map((pane) => {
+      const place = placeByKey.get(paneKey(pane));
+      const shortfall = place.height - pane.scrollHeight;
+      const spacerHost = pane === page ? document.body : pane;
+      // Content laid out later (a flow's lane) is still missing here, and
+      // the browser would cut the position down to what fits; the spacer
+      // holds the old height until the content has settled.
+      const spacer = shortfall > 0 ? spacerHost.appendChild(el("div", { "aria-hidden": "true", style: { height: shortfall + "px" } })) : null;
+
+      // The browser's scroll anchoring would follow whatever sits in view
+      // (the spacer) down as the late content fills in above it.
+      pane.style.setProperty("overflow-anchor", "none");
+      pane.scrollTo({ top: place.top, left: place.left });
+
+      return { pane, place, spacer, restored: { top: pane.scrollTop, left: pane.scrollLeft } };
+    });
+
+    Promise.resolve(settled).then(() => keptPanes.forEach(({ pane, place, spacer, restored }) => {
+      // A reader who scrolled while the content settled keeps their new place.
+      const isUntouched = pane.scrollTop === restored.top && pane.scrollLeft === restored.left;
+
+      if (isUntouched) pane.scrollTo({ top: place.top, left: place.left });
+      if (spacer) spacer.remove();
+      pane.style.removeProperty("overflow-anchor");
+    }));
+  }
+
   // Redraws everything that shows review marks after one changed, keeping
-  // the graph's camera and the view's scroll position.
+  // the graph's camera and every pane's scroll position.
   function refreshMarks() {
     updateReadPill();
-    renderInspector();
 
     if (state.view === "graph") {
+      keepScroll(renderInspector);
       if (!graph) return;
 
       removeOverlayLabels(graph.nodes());
@@ -622,10 +669,20 @@
       return;
     }
 
-    const scrollTop = viewEl.scrollTop;
+    // Rebuilding the Explorer would reopen its file on the selected line.
+    if (state.view === "explorer") {
+      keepScroll(renderInspector);
+      renderExplorerTree();
+      renderExplorerFile(false);
 
-    renderView();
-    viewEl.scrollTop = scrollTop;
+      return;
+    }
+
+    keepScroll(() => {
+      renderInspector();
+
+      return renderView();
+    });
   }
 
   function toggleNodeRead(id) {
@@ -705,7 +762,7 @@
   }
 
   function sidebar() {
-    const panel = el("aside", { class: "sidebar" });
+    const panel = el("aside", { class: "sidebar", "data-scroll": "sidebar" });
 
     panel.appendChild(el("section", { class: "sb-section" },
       el("h3", { class: "sb-title", html: icon("chat", "sm") + "Summary" }),
@@ -948,15 +1005,18 @@
     writeHash();
   }
 
+  // Draws the current view from the top; the result is what its renderer
+  // returned: a promise for a view laid out later, else nothing.
   function renderView() {
     destroyGraph();
     viewEl.innerHTML = "";
     viewEl.scrollTop = 0;
+    viewEl.dataset.scroll = "view:" + state.view;
     toolbarEl.innerHTML = "";
 
     const renderers = { graph: graphView, flows: flowsView, diff: diffView, claims: claimsView, other: otherView, explorer: explorerView };
 
-    renderers[state.view]();
+    return renderers[state.view]();
   }
 
   function select(selection) {
@@ -1999,8 +2059,12 @@
       return;
     }
 
-    viewEl.appendChild(el("div", { class: "flows" }, reviewData.flows.map((flow) => flowCard(flow))));
+    const drawnFlows = reviewData.flows.map((flow) => flowCard(flow));
+
+    viewEl.appendChild(el("div", { class: "flows" }, drawnFlows.map((drawn) => drawn.card)));
     highlightSelection();
+
+    return Promise.all(drawnFlows.map((drawn) => drawn.laidOut));
   }
 
   // The flow's steps, the edges between them (`tests` edges aside) and each
@@ -2041,6 +2105,7 @@
     return toDepth < fromDepth;
   }
 
+  // The flow's card, and a promise that settles once its lane is laid out.
   function flowCard(flow) {
     const issueCount = flow.path.filter((id) => isProblemStatus(nodeById.get(id)?.result.status)).length;
     const readCount = flow.path.filter(isNodeRead).length;
@@ -2078,7 +2143,7 @@
           },
         }))));
 
-    if (!isOpen) return card;
+    if (!isOpen) return { card, laidOut: Promise.resolve() };
 
     const structure = flowStructure(flow);
 
@@ -2086,19 +2151,17 @@
       const lane = linearLane(structure);
 
       card.appendChild(lane);
-      Promise.resolve().then(() => keepLaneScroll(lane, flow.id));
 
-      return card;
+      return { card, laidOut: Promise.resolve().then(() => keepLaneScroll(lane, flow.id)) };
     }
 
     const lane = el("div", { class: "lane dag" });
 
     card.appendChild(lane);
+
     // Cards are measured once the card is in the page, which the caller does
     // before this microtask runs; a frame callback would stall in a hidden tab.
-    Promise.resolve().then(() => layoutFlowLane(lane, flow, structure));
-
-    return card;
+    return { card, laidOut: Promise.resolve().then(() => layoutFlowLane(lane, flow, structure)) };
   }
 
   // The flow as a row in path order, for a page whose layout engine is missing or failed.
@@ -2538,7 +2601,7 @@
   function toggleOpen(id, isOpen) {
     if (isOpen) state.openFiles.delete(id);
     else state.openFiles.add(id);
-    renderView();
+    keepScroll(renderView);
   }
 
   const STATUS_LETTER = { added: "A", modified: "M", deleted: "D", renamed: "R" };
@@ -2689,7 +2752,11 @@
           select({ type: "hunk", id: hunk.id });
         },
       })));
-    box.appendChild(codeTable(hunk.rows, null));
+
+    const code = codeTable(hunk.rows, null);
+
+    code.dataset.scroll = "code:" + hunk.id;
+    box.appendChild(code);
 
     return box;
   }
@@ -3023,8 +3090,14 @@
       return;
     }
 
+    // Keyed by what it shows, so a redraw of the same thing keeps its scroll
+    // and anything else opens at the top.
+    const inspectorKey = `inspector:${state.selection.type}:${state.selection.id}:${state.inspectorTab}`;
+
     inspectorEl.classList.add("on");
     inspectorEl.append(inspectorHandle, ...content);
+    inspectorEl.querySelectorAll(".ins-body").forEach((body) => body.setAttribute("data-scroll", inspectorKey));
+    inspectorEl.querySelectorAll(".code-scroll").forEach((code, i) => code.setAttribute("data-scroll", `${inspectorKey}:code:${i}`));
     // Re-place the overlay labels once the graph has been resized for the inspector.
     setTimeout(requestOverlaySync, INSPECTOR_TRANSITION_MS);
   }
@@ -3656,9 +3729,16 @@
     state.explorer.path = path;
     state.explorer.line = line;
     state.explorer.closedRepos.delete(repo);
-    if (state.view === "explorer") renderView();
-    else setView("explorer");
     writeHash();
+    if (state.view !== "explorer") {
+      setView("explorer");
+
+      return;
+    }
+
+    // Redrawn in place, so the tree stays where the reader scrolled it.
+    renderExplorerTree();
+    renderExplorerFile(true);
   }
 
   // The open file: {file}, {loading}, {error, gone}, or null for none.
@@ -3789,6 +3869,7 @@
     const entry = explorerFile();
 
     explorerFileEl.innerHTML = "";
+    explorerFileEl.dataset.scroll = `explorer-file:${state.explorer.repo}:${state.explorer.path}`;
     if (!entry) {
       explorerFileEl.appendChild(el("div", { class: "empty" }, el("div", null, htmlFragment(icon("file")), el("div", null, "Pick a file in the tree."))));
 
@@ -3864,10 +3945,15 @@
       el("span", { class: "sw" }),
       "Changed only"));
 
-    explorerTreeEl = el("nav", { class: "ex-tree" });
+    explorerTreeEl = el("nav", { class: "ex-tree", "data-scroll": "explorer-tree" });
     explorerFileEl = el("section", { class: "ex-file-pane" });
     viewEl.appendChild(el("div", { class: "explorer" }, explorerTreeEl, explorerFileEl));
     renderExplorerTree();
+
+    // Arriving from another view, show where the open file sits in the tree.
+    const openRow = explorerTreeEl.querySelector(".ex-row.on");
+
+    if (openRow) openRow.scrollIntoView({ block: "nearest" });
     renderExplorerFile(true);
   }
 
