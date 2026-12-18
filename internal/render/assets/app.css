@@ -183,7 +183,8 @@ svg.i.lg { width: 18px; height: 18px; }
 .sb-resizer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; background: transparent; transition: background 0.12s; }
 .ins-resizer { position: absolute; top: 0; bottom: 0; left: 0; width: 6px; z-index: 5; cursor: col-resize; touch-action: none; }
 .ins-resizer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 2px; background: transparent; transition: background 0.12s; }
-.sb-resizer:hover::after, .ins-resizer:hover::after, .sb-resizer.dragging::after, .ins-resizer.dragging::after { background: var(--accent); }
+.sb-resizer:hover::after, .ins-resizer:hover::after, .ex-resizer:hover::after,
+.sb-resizer.dragging::after, .ins-resizer.dragging::after, .ex-resizer.dragging::after { background: var(--accent); }
 
 /* ── Sidebar ─────────────────────────────────────────────── */
 .sidebar { border-right: 1px solid var(--border); background: var(--panel); overflow-y: auto; min-height: 0; }
@@ -535,7 +536,13 @@ table.code mark { background: color-mix(in srgb, #facc15 45%, transparent); colo
 .trunc { padding: 6px 12px; font-size: 11.5px; color: var(--text-3); border-top: 1px solid var(--border); background: var(--panel-2); }
 
 /* ── Explorer ────────────────────────────────────────────── */
-.explorer { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); }
+/* The 60% cap matches EXPLORER_TREE_MAX_SHARE in app.js; the handle uses the
+   same expression so it stays on the column's edge when the cap applies. */
+.explorer { --ex-w: 300px; --ex-tree-w: min(var(--ex-w), 60%); position: absolute; inset: 0; display: grid; grid-template-columns: var(--ex-tree-w) minmax(0, 1fr); }
+.ex-resizer { position: absolute; top: 0; bottom: 0; left: calc(var(--ex-tree-w) - 3px); width: 6px; z-index: 5; cursor: col-resize; touch-action: none; }
+.ex-resizer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; background: transparent; transition: background 0.12s; }
+/* The handle sits inside .main, which a drag makes deaf to the pointer. */
+.body.resizing .ex-resizer { pointer-events: auto; }
 .ex-tree { overflow: auto; border-right: 1px solid var(--border); background: var(--panel); padding: 6px 0 24px; }
 .ex-repo, .ex-row {
   display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: none; cursor: pointer;
@@ -576,6 +583,7 @@ table.code.ex-code tr.ex-hunk-head td.ln { box-shadow: inset 2px 0 0 var(--accen
 .review-picker { max-width: 420px; font-family: var(--mono); }
 @media (max-width: 760px) {
   .explorer { grid-template-columns: 1fr; grid-template-rows: 40% 60%; }
+  .ex-resizer { display: none; }
   .ex-tree { border-right: 0; border-bottom: 1px solid var(--border); }
 }
 

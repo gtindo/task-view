@@ -244,11 +244,24 @@
   const SIDEBAR_DEFAULT_WIDTH = 320;
   const INSPECTOR_MIN_WIDTH = 380;
   const MAIN_MIN_WIDTH = 360;
+  const EXPLORER_TREE_MIN_WIDTH = 180;
+  const EXPLORER_TREE_MAX_WIDTH = 600;
+  const EXPLORER_TREE_DEFAULT_WIDTH = 300;
+  // The tree never takes more than this share of the Explorer, so the file
+  // stays readable; app.css caps the column at the same share.
+  const EXPLORER_TREE_MAX_SHARE = 0.6;
   // Larger graphs open with the legend folded so it does not cover nodes.
   const LEGEND_FOLDED_ABOVE_NODES = 20;
 
   function clampSidebarWidth(width) {
     return Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, width || SIDEBAR_DEFAULT_WIDTH));
+  }
+
+  // explorerWidth is the Explorer's width in px; Infinity applies only the fixed bounds.
+  function clampExplorerTreeWidth(width, explorerWidth) {
+    const maxWidth = Math.min(EXPLORER_TREE_MAX_WIDTH, explorerWidth * EXPLORER_TREE_MAX_SHARE);
+
+    return Math.round(Math.max(EXPLORER_TREE_MIN_WIDTH, Math.min(maxWidth, width || EXPLORER_TREE_DEFAULT_WIDTH)));
   }
 
   // Preferences are a convenience: storage may be blocked, so fall back silently.
@@ -296,6 +309,7 @@
     sidebar: loadPref("cv-sidebar", "1") === "1",
     sidebarWidth: clampSidebarWidth(+loadPref("cv-sidebar-w", "320")),
     inspectorWidth: +loadPref("cv-inspector-w", "0") || 0, // 0: CSS default
+    explorerTreeWidth: clampExplorerTreeWidth(+loadPref("cv-explorer-w", String(EXPLORER_TREE_DEFAULT_WIDTH)), Infinity),
     codeMode: loadPref("cv-code", "diff") === "after" ? "after" : "diff",
     legend: loadPref("cv-legend", reviewData.nodes.length > LEGEND_FOLDED_ABOVE_NODES ? "0" : "1") === "1",
     // The Explorer's open file and line, and what the reader folded: hunks
@@ -3932,6 +3946,22 @@
     if (state.explorer.line) target.parentElement.animate([{ background: "var(--accent-soft)" }, { background: "transparent" }], { duration: EXPLORER_FLASH_MS });
   }
 
+  // Drag handle on the tree's right edge. It starts from the tree's drawn
+  // width, which app.css may have capped below the stored one.
+  function explorerTreeResizer(explorerEl) {
+    const setWidth = (width) => {
+      state.explorerTreeWidth = clampExplorerTreeWidth(width, explorerEl.clientWidth);
+      explorerEl.style.setProperty("--ex-w", state.explorerTreeWidth + "px");
+    };
+    const reset = () => {
+      setWidth(EXPLORER_TREE_DEFAULT_WIDTH);
+      savePref("cv-explorer-w", String(state.explorerTreeWidth));
+    };
+
+    return dragHandle("ex-resizer", 1, () => explorerTreeEl.getBoundingClientRect().width, setWidth,
+      () => savePref("cv-explorer-w", String(state.explorerTreeWidth)), reset);
+  }
+
   function explorerView() {
     toolbarEl.appendChild(el("label", { class: "toggle", title: "List only the files the change touches" },
       el("input", {
@@ -3947,7 +3977,12 @@
 
     explorerTreeEl = el("nav", { class: "ex-tree", "data-scroll": "explorer-tree" });
     explorerFileEl = el("section", { class: "ex-file-pane" });
-    viewEl.appendChild(el("div", { class: "explorer" }, explorerTreeEl, explorerFileEl));
+
+    const explorerEl = el("div", { class: "explorer" }, explorerTreeEl, explorerFileEl);
+
+    explorerEl.style.setProperty("--ex-w", state.explorerTreeWidth + "px");
+    explorerEl.appendChild(explorerTreeResizer(explorerEl));
+    viewEl.appendChild(explorerEl);
     renderExplorerTree();
 
     // Arriving from another view, show where the open file sits in the tree.
