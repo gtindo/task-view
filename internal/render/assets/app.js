@@ -82,6 +82,7 @@
     moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8"/>',
     monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
     fit: '<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M16 21h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>',
+    expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     minus: '<path d="M5 12h14"/>',
     chevron: '<path d="m9 18 6-6-6-6"/>',
@@ -311,6 +312,8 @@
     inspectorWidth: +loadPref("cv-inspector-w", "0") || 0, // 0: CSS default
     explorerTreeWidth: clampExplorerTreeWidth(+loadPref("cv-explorer-w", String(EXPLORER_TREE_DEFAULT_WIDTH)), Infinity),
     codeMode: loadPref("cv-code", "diff") === "after" ? "after" : "diff",
+    // The tab Markdown files open on in the Explorer.
+    documentMode: loadPref("cv-md", "preview") === "code" ? "code" : "preview",
     legend: loadPref("cv-legend", reviewData.nodes.length > LEGEND_FOLDED_ABOVE_NODES ? "0" : "1") === "1",
     // The Explorer's open file and line, and what the reader folded: hunks
     // unfolded in a file ("<file key>#<block>"), folders and repos.
@@ -382,6 +385,9 @@
     }
     history.replaceState(null, "", "#" + params.toString());
   }
+
+  const darkScheme = matchMedia("(prefers-color-scheme: dark)");
+  const isDarkTheme = () => (state.theme === "auto" ? darkScheme.matches : state.theme === "dark");
 
   function applyTheme() {
     const root = document.documentElement;
@@ -687,7 +693,8 @@
     if (state.view === "explorer") {
       keepScroll(renderInspector);
       renderExplorerTree();
-      renderExplorerFile(false);
+      // A preview shows no marks, and its diagrams would lose their zoom.
+      if (!explorerFileEl.querySelector(".md")) renderExplorerFile(false);
 
       return;
     }
@@ -3874,6 +3881,978 @@
     return el("table", { class: "code after ex-code" }, tbody);
   }
 
+  // ── Diagrams ───────────────────────────────────────────────
+  // The Mermaid diagrams of a Markdown preview, as the oracle project draws
+  // them: Mermaid's "base" theme with soft fills whose hues carry meaning.
+  // The rules travel inside each SVG (Mermaid's themeCSS), so an exported
+  // diagram looks as it does on screen; that is why the tones are computed
+  // here instead of read from app.css.
+  const DIAGRAM_HUES = { blue: 214, teal: 172, violet: 258, rose: 340, cyan: 192, orange: 24, green: 145, amber: 38 };
+  // Hues given in turn to classes, entities and actors.
+  const HUE_CYCLE = ["blue", "teal", "violet", "rose", "cyan", "orange"];
+  // Hues given in turn to subgraphs; blue stays the hue of nodes outside any.
+  const CLUSTER_HUE_CYCLE = ["teal", "violet", "rose", "cyan", "orange", "blue"];
+  const SHAPE_HUES = {
+    diamond: "amber",
+    rhombus: "amber",
+    question: "amber",
+    stadium: "green",
+    circle: "green",
+    doublecircle: "green",
+    ellipse: "green",
+    cylinder: "violet",
+    database: "violet",
+    hexagon: "rose",
+    lean_right: "cyan",
+    lean_left: "cyan",
+    trapezoid: "cyan",
+    inv_trapezoid: "cyan",
+  };
+  const DIAGRAM_FONT = '-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif';
+
+  // The fill, stroke and text tones of one hue.
+  function hueTone(hue, isDark) {
+    if (isDark) {
+      return {
+        fill: `hsl(${hue} 30% 20%)`,
+        stroke: `hsl(${hue} 48% 58%)`,
+        text: `hsl(${hue} 45% 90%)`,
+        clusterFill: `hsl(${hue} 14% 13.5%)`,
+        clusterStroke: `hsl(${hue} 20% 28%)`,
+        clusterText: `hsl(${hue} 50% 74%)`,
+        rowOdd: `hsl(${hue} 18% 15%)`,
+        rowEven: `hsl(${hue} 20% 17.5%)`,
+      };
+    }
+
+    return {
+      fill: `hsl(${hue} 88% 96%)`,
+      stroke: `hsl(${hue} 50% 52%)`,
+      text: `hsl(${hue} 45% 22%)`,
+      clusterFill: `hsl(${hue} 70% 98.4%)`,
+      clusterStroke: `hsl(${hue} 45% 84%)`,
+      clusterText: `hsl(${hue} 42% 36%)`,
+      rowOdd: `hsl(${hue} 60% 99.2%)`,
+      rowEven: `hsl(${hue} 70% 97.4%)`,
+    };
+  }
+
+  // Matched to --panel, --text and --text-2 in app.css.
+  const DIAGRAM_NEUTRALS = {
+    dark: {
+      background: "#141418",
+      text: "#ececf1",
+      muted: "#a5a5b1",
+      line: "hsl(240 6% 58%)",
+      fill: "hsl(240 9% 17%)",
+      stroke: "hsl(240 8% 40%)",
+      labelBackground: "rgba(20, 20, 24, 0.82)",
+    },
+    light: {
+      background: "#ffffff",
+      text: "#17171c",
+      muted: "#55555f",
+      line: "hsl(240 8% 50%)",
+      fill: "hsl(240 14% 97%)",
+      stroke: "hsl(240 10% 70%)",
+      labelBackground: "rgba(255, 255, 255, 0.82)",
+    },
+  };
+  const diagramNeutrals = (isDark) => (isDark ? DIAGRAM_NEUTRALS.dark : DIAGRAM_NEUTRALS.light);
+
+  function diagramThemeVariables(isDark) {
+    const base = diagramNeutrals(isDark);
+    const blue = hueTone(DIAGRAM_HUES.blue, isDark);
+    const teal = hueTone(DIAGRAM_HUES.teal, isDark);
+    const amber = hueTone(DIAGRAM_HUES.amber, isDark);
+
+    return {
+      darkMode: isDark,
+      fontFamily: DIAGRAM_FONT,
+      fontSize: "14px",
+      dropShadow: "none",
+      background: base.background,
+      textColor: base.text,
+      titleColor: base.text,
+      lineColor: base.line,
+      primaryColor: blue.fill,
+      primaryBorderColor: blue.stroke,
+      primaryTextColor: blue.text,
+      secondaryColor: teal.fill,
+      secondaryBorderColor: teal.stroke,
+      secondaryTextColor: teal.text,
+      tertiaryColor: base.fill,
+      tertiaryBorderColor: base.stroke,
+      tertiaryTextColor: base.text,
+      mainBkg: blue.fill,
+      nodeBorder: blue.stroke,
+      nodeTextColor: blue.text,
+      clusterBkg: base.fill,
+      clusterBorder: base.stroke,
+      edgeLabelBackground: base.background,
+      actorBkg: blue.fill,
+      actorBorder: blue.stroke,
+      actorTextColor: blue.text,
+      actorLineColor: base.stroke,
+      signalColor: base.line,
+      signalTextColor: base.text,
+      labelBoxBkgColor: base.fill,
+      labelBoxBorderColor: base.stroke,
+      labelTextColor: base.muted,
+      loopTextColor: base.muted,
+      activationBkgColor: blue.fill,
+      activationBorderColor: blue.stroke,
+      sequenceNumberColor: base.background,
+      noteBkgColor: amber.fill,
+      noteBorderColor: amber.stroke,
+      noteTextColor: amber.text,
+      classText: blue.text,
+      labelColor: base.text,
+      altBackground: base.fill,
+      attributeBackgroundColorOdd: blue.rowOdd,
+      attributeBackgroundColorEven: blue.rowEven,
+    };
+  }
+
+  // Colours the elements decorateDiagram tags with tv-<hue>, and quiets
+  // connectors and labels. Mermaid scopes the rules to the diagram's id.
+  function diagramThemeCSS(isDark) {
+    const base = diagramNeutrals(isDark);
+    const shapesOf = (scope, shapes) => shapes.map((shape) => `${scope} > ${shape}`).join(",");
+    const labelShapes = ["rect.label-container", "polygon.label-container", "circle.label-container", "path.label-container"];
+    const hueRules = Object.entries(DIAGRAM_HUES).flatMap(([name, hue]) => {
+      const tone = hueTone(hue, isDark);
+      const scope = `.tv-${name}`;
+
+      return [
+        `${shapesOf(scope, [...labelShapes, "rect.actor", "rect.basic", "path.basic"])}{fill:${tone.fill};stroke:${tone.stroke};}`,
+        `${scope} .outer-path path:not([fill="none"]){fill:${tone.fill};}`,
+        `${scope} .outer-path path[fill="none"],${scope} .divider path{stroke:${tone.stroke};}`,
+        `${scope} .nodeLabel,${scope} .label,${scope} span,${scope} p{color:${tone.text};}`,
+        `${scope} text,${scope} text > tspan{fill:${tone.text};}`,
+        `${scope} .row-rect-odd path:not([fill="none"]){fill:${tone.rowOdd};}`,
+        `${scope} .row-rect-even path:not([fill="none"]){fill:${tone.rowEven};}`,
+        `.cluster${scope} > rect{fill:${tone.clusterFill};stroke:${tone.clusterStroke};}`,
+        `.cluster${scope} .nodeLabel,.cluster${scope} .cluster-label span,.cluster${scope} .cluster-label p{color:${tone.clusterText};}`,
+        `.cluster${scope} .cluster-label text,.cluster${scope} .cluster-label tspan{fill:${tone.clusterText};}`,
+        `line.actor-line${scope}{stroke:${tone.stroke};}`,
+      ];
+    });
+
+    return [
+      ...hueRules,
+      // Strokes keep their width at any zoom, so a large diagram fitted into
+      // the page still shows all its borders.
+      "rect,path,polygon,circle,ellipse,line,polyline{vector-effect:non-scaling-stroke;}",
+      '.outer-path path[fill="none"]{stroke-width:1.5px;}',
+      ".flowchart-link,.relation,.transition,.relationshipLine{stroke-width:1.3px;}",
+      `.edgeLabel,.edgeLabel p,.edgeLabel span{color:${base.muted};}`,
+      `.edgeLabel rect{fill:${base.labelBackground};rx:4px;ry:4px;}`,
+      "span.edgeLabel,.edgeLabel p{background-color:transparent;}",
+      `.labelBkg{background-color:${base.labelBackground};border-radius:4px;}`,
+      "line.actor-line{stroke-dasharray:4 4;stroke-width:1px;}",
+      `.messageText{fill:${base.text};}`,
+      `.loopLine{stroke:${base.stroke};stroke-width:1px;}`,
+      `${shapesOf(".tv-match", labelShapes)}{stroke:#f0b44c !important;stroke-width:3px !important;}`,
+    ].join("\n");
+  }
+
+  const DIAGRAM_KINDS = [
+    "sequence", "class", "state", "er", "gantt", "journey", "pie", "gitGraph", "mindmap", "timeline", "requirement", "block", "architecture",
+  ];
+
+  // htmlLabels false draws labels as SVG text, which a PNG export needs: a
+  // canvas refuses to be read once it drew HTML.
+  function mermaidConfig(isDark, htmlLabels) {
+    return {
+      startOnLoad: false,
+      securityLevel: "strict",
+      theme: "base",
+      fontFamily: DIAGRAM_FONT,
+      suppressErrorRendering: true,
+      maxTextSize: 5_000_000,
+      maxEdges: 20_000,
+      htmlLabels,
+      themeVariables: diagramThemeVariables(isDark),
+      themeCSS: diagramThemeCSS(isDark),
+      flowchart: { htmlLabels, useMaxWidth: false },
+      ...Object.fromEntries(DIAGRAM_KINDS.map((kind) => [kind, { useMaxWidth: false }])),
+    };
+  }
+
+  let mermaidPromise = null;
+
+  function runScript(attrs, text) {
+    return new Promise((resolve, reject) => {
+      const element = el("script", { ...attrs, onload: resolve, onerror: () => reject(new Error("the script could not be loaded")) }, text);
+
+      document.head.appendChild(element);
+      // An inline script runs as it is added and fires no load event.
+      if (text) resolve();
+    });
+  }
+
+  // A static page carries Mermaid compressed, in a block nothing parses
+  // until its first diagram is drawn.
+  async function embeddedMermaidSource() {
+    const base64 = document.getElementById("mermaid-data").textContent.trim();
+
+    if (!base64) throw new Error("this page carries no diagram library");
+
+    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+
+    return new Response(stream).text();
+  }
+
+  // Loads Mermaid once, on the first diagram; a failed load is tried again
+  // with the next one.
+  function loadMermaid() {
+    if (mermaidPromise) return mermaidPromise;
+
+    const load = async () => {
+      if (servedInfo) await runScript({ src: servedInfo.mermaidUrl });
+      else await runScript({}, await embeddedMermaidSource());
+      if (!window.mermaid) throw new Error("the diagram library did not start");
+
+      return window.mermaid;
+    };
+
+    mermaidPromise = load().catch((error) => {
+      mermaidPromise = null;
+      throw new Error(`Loading the diagram library failed: ${error.message}`);
+    });
+
+    return mermaidPromise;
+  }
+
+  // Node shapes and subgraphs of a flowchart, which the SVG does not tell;
+  // null for any other diagram.
+  async function flowchartInfo(mermaid, source) {
+    try {
+      if (!mermaid.detectType(source).startsWith("flowchart")) return null;
+
+      const { db } = await mermaid.mermaidAPI.getDiagramFromText(source);
+      const vertices = db.getVertices();
+      const vertexList = vertices instanceof Map ? [...vertices.values()] : Object.values(vertices);
+
+      return {
+        shapes: new Map(vertexList.map((vertex) => [vertex.id, vertex.type])),
+        subgraphs: db.getSubGraphs().map((subgraph) => ({ id: subgraph.id, nodes: [...subgraph.nodes] })),
+      };
+    } catch {
+      // The palette falls back to one hue; render reports a real parse error.
+      return null;
+    }
+  }
+
+  // Tags a flowchart's nodes: the hue of a shape that carries meaning, else
+  // the tint of the innermost subgraph, else blue.
+  function tagFlowchartNodes(svg, info, clusterHues) {
+    const innermostGroup = new Map();
+    const bySize = [...(info ? info.subgraphs : [])].sort((left, right) => left.nodes.length - right.nodes.length);
+
+    bySize.forEach((subgraph) => subgraph.nodes.forEach((member) => {
+      if (!innermostGroup.has(member)) innermostGroup.set(member, subgraph.id);
+    }));
+
+    svg.querySelectorAll("g.node").forEach((node) => {
+      // Mermaid writes the id as <svg id>-flowchart-<node id>-<number>.
+      const prefix = `${svg.id}-flowchart-`;
+      const nodeId = node.id.startsWith(prefix) ? node.id.slice(prefix.length).replace(/-\d+$/, "") : "";
+      const shapeHue = info && SHAPE_HUES[info.shapes.get(nodeId)];
+
+      node.classList.add(`tv-${shapeHue || clusterHues.get(innermostGroup.get(nodeId)) || "blue"}`);
+    });
+  }
+
+  // An actor's box and lifeline share a hue, in the order actors stand.
+  function tagSequenceActors(svg) {
+    const actors = [...svg.querySelectorAll("rect.actor-top[name]")].sort((left, right) => left.getAttribute("x") - right.getAttribute("x"));
+    const hueByActor = new Map(actors.map((rect, i) => [rect.getAttribute("name"), HUE_CYCLE[i % HUE_CYCLE.length]]));
+    const tag = (element, name) => {
+      if (hueByActor.has(name)) element.classList.add(`tv-${hueByActor.get(name)}`);
+    };
+
+    svg.querySelectorAll("rect.actor[name]").forEach((rect) => tag(rect.parentElement, rect.getAttribute("name")));
+    svg.querySelectorAll("line.actor-line[name]").forEach((line) => tag(line, line.getAttribute("name")));
+  }
+
+  // Tags nodes, subgraphs and actors with the hue classes the theme colours.
+  function decorateDiagram(svg, info) {
+    const kind = svg.getAttribute("aria-roledescription") || "";
+    const clusterHues = new Map([...svg.querySelectorAll("g.cluster")].map((cluster, i) => {
+      const hue = CLUSTER_HUE_CYCLE[i % CLUSTER_HUE_CYCLE.length];
+
+      cluster.classList.add(`tv-${hue}`);
+      cluster.querySelectorAll(":scope > rect").forEach((rect) => rect.setAttribute("rx", "10"));
+
+      return [cluster.id.startsWith(`${svg.id}-`) ? cluster.id.slice(svg.id.length + 1) : cluster.id, hue];
+    }));
+
+    if (kind.startsWith("flowchart")) tagFlowchartNodes(svg, info, clusterHues);
+    if (/^(class|er)(Diagram)?$/.test(kind)) {
+      svg.querySelectorAll("g.node").forEach((node, i) => node.classList.add(`tv-${HUE_CYCLE[i % HUE_CYCLE.length]}`));
+    }
+    if (kind.startsWith("state")) svg.querySelectorAll("g.node.statediagram-state").forEach((node) => node.classList.add("tv-blue"));
+    if (kind === "sequence") tagSequenceActors(svg);
+    svg.querySelectorAll("rect.label-container").forEach((rect) => rect.setAttribute("rx", "6"));
+  }
+
+  const FALLBACK_DIAGRAM_SIZE = { width: 800, height: 600 };
+
+  // Gives a rendered SVG its hues and its natural size: {svg, width, height}.
+  function finishDiagram(svgText, info) {
+    const fragment = htmlFragment(svgText);
+    const svg = fragment.querySelector("svg");
+    const box = (svg.getAttribute("viewBox") || "").split(/[\s,]+/).map(Number);
+    const [, , boxWidth, boxHeight] = box;
+    const width = boxWidth || parseFloat(svg.getAttribute("width")) || FALLBACK_DIAGRAM_SIZE.width;
+    const height = boxHeight || parseFloat(svg.getAttribute("height")) || FALLBACK_DIAGRAM_SIZE.height;
+
+    decorateDiagram(svg, info);
+    svg.setAttribute("width", width);
+    svg.setAttribute("height", height);
+    svg.style.removeProperty("max-width");
+
+    return { svg: svg.outerHTML, width, height };
+  }
+
+  // What Mermaid threw, as {error, line}; line is the 1-based source line it
+  // names, or null.
+  function diagramError(error) {
+    const message = String((error && (error.message || error.str)) || error).replace(/^Error:\s*/, "");
+    const named = /\bline[:\s]+(\d+)/i.exec(message);
+    const hashLine = error && error.hash && error.hash.line;
+
+    if (named) return { error: message, line: +named[1] };
+
+    return { error: message, line: typeof hashLine === "number" ? hashLine + 1 : null };
+  }
+
+  const DIAGRAM_CACHE_LIMIT = 300;
+  const diagramCache = new Map();
+  let diagramQueue = Promise.resolve();
+  let diagramCount = 0;
+  let mermaidConfigKey = "";
+
+  // Draws one source with Mermaid, whose working elements must not outlive it.
+  async function drawDiagram(source, isDark, htmlLabels) {
+    const mermaid = await loadMermaid();
+    const configKey = `${isDark}:${htmlLabels}`;
+
+    if (configKey !== mermaidConfigKey) {
+      mermaid.initialize(mermaidConfig(isDark, htmlLabels));
+      mermaidConfigKey = configKey;
+    }
+
+    diagramCount++;
+
+    const id = `tv-diagram-${diagramCount}`;
+
+    try {
+      const info = await flowchartInfo(mermaid, source);
+      const { svg } = await mermaid.render(id, source);
+
+      return finishDiagram(svg, info);
+    } finally {
+      [id, `d${id}`, `i${id}`].forEach((strayId) => document.getElementById(strayId)?.remove());
+    }
+  }
+
+  // Renders a diagram: {svg, width, height}, {error, line}, or null when
+  // isWanted says no once its turn comes. Mermaid is not re-entrant, so
+  // renders wait for each other.
+  function renderDiagram(source, { isDark, htmlLabels = true, isWanted = () => true }) {
+    const key = `${isDark}:${htmlLabels}:${source}`;
+
+    if (diagramCache.has(key)) return Promise.resolve(diagramCache.get(key));
+
+    const job = diagramQueue.then(async () => {
+      if (diagramCache.has(key)) return diagramCache.get(key);
+      if (!isWanted()) return null;
+
+      const result = await drawDiagram(source, isDark, htmlLabels).catch(diagramError);
+
+      // A library that failed to load may load next time.
+      if (mermaidPromise) diagramCache.set(key, result);
+      if (diagramCache.size > DIAGRAM_CACHE_LIMIT) diagramCache.delete(diagramCache.keys().next().value);
+      // Lets the page paint and scroll between two diagrams.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      return result;
+    });
+
+    diagramQueue = job.catch(() => null);
+
+    return job;
+  }
+
+  // ── Diagram surface ────────────────────────────────────────
+  const MIN_DIAGRAM_SCALE = 0.05;
+  const MAX_DIAGRAM_SCALE = 8;
+  const MAX_EXPANDED_FIT = 2;
+  const DIAGRAM_PADDING = 16;
+  const DIAGRAM_ZOOM_STEP = 1.25;
+  const DIAGRAM_PAN_STEP = 40;
+  const WHEEL_LINE_PX = 16;
+  const WHEEL_MAX_PX = 60;
+  const WHEEL_ZOOM_RATE = 0.01;
+  const DOUBLE_CLICK_ZOOM = 2;
+
+  // A wheel delta as a zoom factor; a trackpad pinch arrives as small wheel
+  // deltas with ctrlKey set.
+  function wheelZoomFactor(event) {
+    const pixels = event.deltaMode === 1 ? event.deltaY * WHEEL_LINE_PX : event.deltaY;
+
+    return Math.exp(-Math.max(-WHEEL_MAX_PX, Math.min(WHEEL_MAX_PX, pixels)) * WHEEL_ZOOM_RATE);
+  }
+
+  // The scale that shows a whole drawing in a viewport, never above maxScale.
+  function fitScale(size, viewWidth, viewHeight, maxScale) {
+    const margin = 2 * DIAGRAM_PADDING;
+    const scale = Math.min((viewWidth - margin) / size.width, (viewHeight - margin) / size.height, maxScale);
+
+    return Math.max(MIN_DIAGRAM_SCALE, scale);
+  }
+
+  // A pan-and-zoom surface over one SVG in viewport. isExpanded makes it own
+  // plain scrolling; otherwise the page scrolls over a diagram until the
+  // reader moved it. onChange runs after every move, onResize before a
+  // resized viewport fits its diagram again.
+  function diagramSurface(viewport, { isExpanded, onChange, onResize = () => {} }) {
+    const content = el("div", { class: "mmd-content" });
+    let view = { scale: 1, x: 0, y: 0 };
+    let size = { width: 1, height: 1 };
+    let isMoved = false;
+
+    viewport.appendChild(content);
+
+    const setView = (nextView, moved) => {
+      view = nextView;
+      isMoved = moved;
+      content.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+      onChange();
+    };
+    const centred = (scale) => ({
+      scale,
+      x: (viewport.clientWidth - size.width * scale) / 2,
+      y: (viewport.clientHeight - size.height * scale) / 2,
+    });
+    const fit = () => setView(centred(fitScale(size, viewport.clientWidth, viewport.clientHeight, isExpanded ? MAX_EXPANDED_FIT : 1)), false);
+    const middle = () => ({ x: viewport.clientWidth / 2, y: viewport.clientHeight / 2 });
+    const pointerAt = (event) => {
+      const box = viewport.getBoundingClientRect();
+
+      return { x: event.clientX - box.left, y: event.clientY - box.top };
+    };
+    // What the viewport shows at point stays there.
+    const zoomBy = (factor, point = middle()) => {
+      const scale = Math.min(MAX_DIAGRAM_SCALE, Math.max(MIN_DIAGRAM_SCALE, view.scale * factor));
+      const ratio = scale / view.scale;
+
+      setView({ scale, x: point.x - (point.x - view.x) * ratio, y: point.y - (point.y - view.y) * ratio }, true);
+    };
+    const panBy = (dx, dy) => setView({ ...view, x: view.x + dx, y: view.y + dy }, true);
+    // Brings a point of the drawing to the middle of the viewport.
+    const centreOn = (point, scale = view.scale) => setView({
+      scale,
+      x: viewport.clientWidth / 2 - point.x * scale,
+      y: viewport.clientHeight / 2 - point.y * scale,
+    }, true);
+    const keyMoves = {
+      "+": () => zoomBy(DIAGRAM_ZOOM_STEP),
+      "=": () => zoomBy(DIAGRAM_ZOOM_STEP),
+      "-": () => zoomBy(1 / DIAGRAM_ZOOM_STEP),
+      0: fit,
+      1: () => setView(centred(1), true),
+      ArrowLeft: () => panBy(DIAGRAM_PAN_STEP, 0),
+      ArrowRight: () => panBy(-DIAGRAM_PAN_STEP, 0),
+      ArrowUp: () => panBy(0, DIAGRAM_PAN_STEP),
+      ArrowDown: () => panBy(0, -DIAGRAM_PAN_STEP),
+    };
+    let dragFrom = null;
+    const endDrag = () => {
+      dragFrom = null;
+      viewport.classList.remove("dragging");
+    };
+
+    viewport.addEventListener("wheel", (event) => {
+      const isZoom = event.ctrlKey || event.metaKey;
+      const isPan = isExpanded || isMoved || event.altKey;
+
+      if (!isZoom && !isPan) return;
+
+      event.preventDefault();
+      if (isZoom) zoomBy(wheelZoomFactor(event), pointerAt(event));
+      else panBy(-event.deltaX, -event.deltaY);
+    }, { passive: false });
+    viewport.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || event.target.closest("a")) return;
+
+      dragFrom = { x: event.clientX, y: event.clientY };
+      viewport.setPointerCapture(event.pointerId);
+      viewport.classList.add("dragging");
+    });
+    viewport.addEventListener("pointermove", (event) => {
+      if (!dragFrom) return;
+
+      panBy(event.clientX - dragFrom.x, event.clientY - dragFrom.y);
+      dragFrom = { x: event.clientX, y: event.clientY };
+    });
+    viewport.addEventListener("pointerup", endDrag);
+    viewport.addEventListener("pointercancel", endDrag);
+    viewport.addEventListener("dblclick", (event) => zoomBy(DOUBLE_CLICK_ZOOM, pointerAt(event)));
+    viewport.addEventListener("keydown", (event) => {
+      const move = keyMoves[event.key];
+
+      if (!move || event.metaKey || event.ctrlKey) return;
+
+      move();
+      event.preventDefault();
+      // 1 to 6 switch views elsewhere on the page.
+      event.stopPropagation();
+    });
+    // A resized pane fits the diagram again, unless the reader placed it.
+    new ResizeObserver(() => {
+      if (isMoved) return;
+
+      onResize();
+      fit();
+    }).observe(viewport);
+
+    return {
+      show(result) {
+        content.innerHTML = result.svg;
+        size = { width: result.width, height: result.height };
+        fit();
+      },
+      svg: () => content.querySelector("svg"),
+      view: () => view,
+      size: () => size,
+      fit,
+      zoomBy,
+      centreOn,
+    };
+  }
+
+  // ── Diagram export ─────────────────────────────────────────
+  function standaloneSvg(svg) {
+    const copy = svg.cloneNode(true);
+
+    copy.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    copy.querySelectorAll(".tv-match").forEach((node) => node.classList.remove("tv-match"));
+
+    return new XMLSerializer().serializeToString(copy);
+  }
+
+  const svgBlob = (svg) => new Blob([standaloneSvg(svg)], { type: "image/svg+xml" });
+  const DOWNLOAD_RELEASE_MS = 1000;
+
+  function downloadBlob(blob, name) {
+    const url = URL.createObjectURL(blob);
+
+    el("a", { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_RELEASE_MS);
+  }
+
+  const PNG_PIXEL_RATIO = 2;
+
+  async function downloadPng(source) {
+    const isDark = isDarkTheme();
+    const result = await renderDiagram(source, { isDark, htmlLabels: false });
+
+    if (result.error) throw new Error(result.error);
+
+    const url = URL.createObjectURL(svgBlob(htmlFragment(result.svg).querySelector("svg")));
+    const image = new Image();
+
+    image.src = url;
+    await image.decode();
+
+    const canvas = el("canvas", { width: Math.ceil(result.width * PNG_PIXEL_RATIO), height: Math.ceil(result.height * PNG_PIXEL_RATIO) });
+    const context = canvas.getContext("2d");
+
+    context.fillStyle = diagramNeutrals(isDark).background;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    URL.revokeObjectURL(url);
+
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+
+    if (!blob) throw new Error("the browser could not encode the image");
+
+    downloadBlob(blob, "diagram.png");
+  }
+
+  // The menu's exports, each resolving to the notice to show, if any.
+  const DIAGRAM_EXPORTS = [
+    { label: "Copy SVG", run: (_, svg) => navigator.clipboard.writeText(standaloneSvg(svg)).then(() => "SVG copied") },
+    { label: "Download SVG", run: async (_, svg) => downloadBlob(svgBlob(svg), "diagram.svg") },
+    { label: "Download PNG", run: (source) => downloadPng(source) },
+  ];
+
+  // ── Diagram blocks ─────────────────────────────────────────
+  const percentText = (scale) => `${Math.round(scale * 100)}%`;
+  const toolButton = (iconName, title, onclick) => el("button", { class: "mmd-btn", type: "button", title, "aria-label": title, html: icon(iconName, "sm"), onclick });
+
+  const FIND_TARGETS = "g.node, g.cluster, g.actor, g.statediagram-state, .messageText";
+  const MINIMAP_WIDTH = 200;
+  const MINIMAP_MAX_HEIGHT = 160;
+
+  // The middle of an SVG element, in the drawing's own coordinates.
+  function drawingCentre(element, svg, scale) {
+    const box = element.getBoundingClientRect();
+    const origin = svg.getBoundingClientRect();
+
+    return {
+      x: (box.left + box.width / 2 - origin.left) / scale,
+      y: (box.top + box.height / 2 - origin.top) / scale,
+    };
+  }
+
+  // A small copy of the drawing framing what is in view; a click moves there.
+  function diagramMinimap(surface, viewport) {
+    const size = surface.size();
+    const scale = Math.min(MINIMAP_WIDTH / size.width, MINIMAP_MAX_HEIGHT / size.height);
+    const frame = el("div", { class: "mmd-minimap-frame" });
+    const element = el("div", { class: "mmd-minimap", style: { width: size.width * scale + "px", height: size.height * scale + "px" } },
+      el("div", { class: "mmd-minimap-picture", style: { transform: `scale(${scale})` }, html: surface.svg().outerHTML }),
+      frame);
+
+    element.addEventListener("pointerdown", (event) => {
+      const box = element.getBoundingClientRect();
+
+      surface.centreOn({ x: (event.clientX - box.left) / scale, y: (event.clientY - box.top) / scale });
+    });
+
+    return {
+      element,
+      sync() {
+        const view = surface.view();
+        const ratio = scale / view.scale;
+
+        Object.assign(frame.style, {
+          left: -view.x * ratio + "px",
+          top: -view.y * ratio + "px",
+          width: viewport.clientWidth * ratio + "px",
+          height: viewport.clientHeight * ratio + "px",
+        });
+      },
+    };
+  }
+
+  // Search in the labels of a diagram: run(true) goes to the next match.
+  // showCount gets the position to show, or "".
+  function diagramFinder(surface, input, showCount) {
+    let matches = [];
+    let current = -1;
+
+    return function run(isNext) {
+      const svg = surface.svg();
+      const text = input.value.trim().toLowerCase();
+
+      if (!isNext) {
+        svg.querySelectorAll(".tv-match").forEach((node) => node.classList.remove("tv-match"));
+        matches = text ? [...svg.querySelectorAll(FIND_TARGETS)].filter((node) => node.textContent.toLowerCase().includes(text)) : [];
+        matches.forEach((node) => node.classList.add("tv-match"));
+        current = -1;
+      }
+      if (!matches.length) {
+        showCount(text ? "no match" : "");
+
+        return;
+      }
+
+      current = (current + 1) % matches.length;
+      showCount(`${current + 1} of ${matches.length}`);
+
+      const { scale } = surface.view();
+
+      surface.centreOn(drawingCentre(matches[current], svg, scale), Math.max(scale, 1));
+    };
+  }
+
+  // Opens a diagram over the whole window, until Esc or its close button.
+  function expandDiagram(result) {
+    const viewport = el("div", { class: "mmd-viewport expanded", tabindex: "0", role: "img", "aria-label": "Diagram; scroll or drag to pan, ⌘ or Ctrl and scroll to zoom" });
+    const zoomLabel = el("button", { class: "mmd-zoom", type: "button", title: "Fit" });
+    const countEl = el("span", { class: "muted", role: "status" });
+    const input = el("input", { class: "search", type: "search", placeholder: "Find in labels (/)", "aria-label": "Find in the diagram's labels" });
+    const dialog = el("dialog", { class: "mmd-expanded", "aria-label": "Expanded diagram" });
+    let minimap = null;
+    const surface = diagramSurface(viewport, {
+      isExpanded: true,
+      onChange: () => {
+        zoomLabel.textContent = percentText(surface.view().scale);
+        if (minimap) minimap.sync();
+      },
+    });
+    const find = diagramFinder(surface, input, (text) => countEl.replaceChildren(text));
+    const toggleMinimap = () => {
+      if (minimap) {
+        minimap.element.remove();
+        minimap = null;
+
+        return;
+      }
+
+      minimap = diagramMinimap(surface, viewport);
+      dialog.appendChild(minimap.element);
+      minimap.sync();
+    };
+
+    zoomLabel.addEventListener("click", surface.fit);
+    input.addEventListener("input", () => find(false));
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") find(true);
+    });
+    dialog.append(
+      el("div", { class: "mmd-bar" },
+        toolButton("minus", "Zoom out", () => surface.zoomBy(1 / DIAGRAM_ZOOM_STEP)),
+        zoomLabel,
+        toolButton("plus", "Zoom in", () => surface.zoomBy(DIAGRAM_ZOOM_STEP)),
+        toolButton("fit", "Fit", surface.fit),
+        toolButton("layers", "Minimap (M)", toggleMinimap),
+        input,
+        countEl,
+        el("span", { class: "spacer" }),
+        toolButton("close", "Close (Esc)", () => dialog.close())),
+      viewport,
+    );
+    dialog.addEventListener("keydown", (event) => {
+      // The page's own shortcuts would act on what the dialog covers.
+      event.stopPropagation();
+      if (event.target === input) return;
+      if (event.key === "/") {
+        event.preventDefault();
+        input.focus();
+      }
+      if (event.key.toLowerCase() === "m") toggleMinimap();
+    });
+    dialog.addEventListener("close", () => dialog.remove());
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    surface.show(result);
+    viewport.focus();
+  }
+
+  // Mermaid's message over the numbered source, the line it names marked.
+  function diagramErrorCard(result, source) {
+    return el("div", { class: "mmd-error" },
+      el("b", null, "This diagram could not be drawn"),
+      el("p", null, result.error),
+      el("ol", null, source.split("\n").map((line, i) => el("li", { class: i + 1 === result.line ? "bad" : "" }, line || " "))));
+  }
+
+  const DIAGRAM_MIN_HEIGHT = 120;
+  const DIAGRAM_MAX_HEIGHT = 520;
+  // Distance below and above the pane at which a diagram is drawn already.
+  const DIAGRAM_DRAW_AHEAD = "400px 0px";
+  const NOTICE_MS = 2500;
+  // Heights by source, so a redrawn preview keeps its scroll position before
+  // its diagrams are back; one the reader dragged is kept as it is.
+  const diagramHeights = new Map();
+
+  // The height a drawing needs once it is fitted to the width it gets.
+  function inlineDiagramHeight(result, viewWidth) {
+    const scale = fitScale(result, viewWidth, Infinity, 1);
+
+    return Math.max(DIAGRAM_MIN_HEIGHT, Math.min(DIAGRAM_MAX_HEIGHT, result.height * scale + 2 * DIAGRAM_PADDING));
+  }
+
+  function diagramMenu(source, surface, sourceEl, showNotice) {
+    const menu = el("details", { class: "mmd-menu" }, el("summary", { class: "mmd-btn", title: "More", "aria-label": "More" }, "⋯"));
+    const closeAnd = (action) => () => {
+      menu.removeAttribute("open");
+      action();
+    };
+    const closeOutside = (event) => {
+      if (!menu.contains(event.target)) menu.removeAttribute("open");
+    };
+    const exportItems = DIAGRAM_EXPORTS.map(({ label, run }) => el("button", {
+      type: "button",
+      onclick: closeAnd(() => run(source, surface.svg()).then(showNotice, (error) => showNotice(`${label} failed: ${error.message}`))),
+    }, label));
+
+    menu.append(el("div", null, ...exportItems, el("button", { type: "button", onclick: closeAnd(() => sourceEl.toggleAttribute("hidden")) }, "Show or hide source")));
+    menu.addEventListener("toggle", () => {
+      if (menu.open) document.addEventListener("pointerdown", closeOutside);
+      else document.removeEventListener("pointerdown", closeOutside);
+    });
+
+    return menu;
+  }
+
+  // Drag handle under a diagram, which sets its height.
+  function diagramResizer(source, viewport) {
+    const handle = el("div", { class: "mmd-resize", title: "Drag to resize", "aria-hidden": "true" });
+    let dragFrom = null;
+    const endDrag = () => {
+      dragFrom = null;
+    };
+
+    handle.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      handle.setPointerCapture(event.pointerId);
+      dragFrom = { y: event.clientY, height: viewport.clientHeight };
+    });
+    handle.addEventListener("pointermove", (event) => {
+      if (!dragFrom) return;
+
+      const height = Math.max(DIAGRAM_MIN_HEIGHT, dragFrom.height + event.clientY - dragFrom.y);
+
+      diagramHeights.set(source, { height, isDragged: true });
+      viewport.style.setProperty("height", height + "px");
+    });
+    handle.addEventListener("pointerup", endDrag);
+    handle.addEventListener("pointercancel", endDrag);
+
+    return handle;
+  }
+
+  // One Mermaid fence of a preview, drawn when it comes near scrollPane's
+  // visible part.
+  function diagramBlock(source, scrollPane) {
+    const viewport = el("div", { class: "mmd-viewport", tabindex: "0", role: "img", "aria-label": "Diagram; ⌘ or Ctrl and scroll to zoom, drag to pan" });
+    const zoomLabel = el("button", { class: "mmd-zoom", type: "button", title: "Fit" }, percentText(1));
+    const notice = el("span", { class: "mmd-notice", role: "status" });
+    const sourceEl = el("pre", { class: "mmd-source", hidden: true }, source);
+    let drawn = null;
+    // Gives the drawing the height it needs at this width, or the one the
+    // reader dragged it to.
+    const applyHeight = () => {
+      if (!drawn) return;
+
+      const kept = diagramHeights.get(source);
+      const isDragged = Boolean(kept && kept.isDragged);
+      const height = isDragged ? kept.height : inlineDiagramHeight(drawn, viewport.clientWidth);
+
+      diagramHeights.set(source, { height, isDragged });
+      viewport.style.height = height + "px";
+    };
+    const surface = diagramSurface(viewport, {
+      isExpanded: false,
+      onChange: () => {
+        zoomLabel.textContent = percentText(surface.view().scale);
+      },
+      onResize: applyHeight,
+    });
+    const expand = () => drawn && expandDiagram(drawn);
+    const showNotice = (text) => {
+      notice.textContent = text || "";
+      setTimeout(() => {
+        notice.textContent = "";
+      }, NOTICE_MS);
+    };
+    const block = el("div", { class: "mmd loading" },
+      viewport,
+      el("div", { class: "mmd-toolbar" },
+        notice,
+        toolButton("minus", "Zoom out", () => surface.zoomBy(1 / DIAGRAM_ZOOM_STEP)),
+        zoomLabel,
+        toolButton("plus", "Zoom in", () => surface.zoomBy(DIAGRAM_ZOOM_STEP)),
+        toolButton("fit", "Fit", surface.fit),
+        toolButton("expand", "Expand", expand),
+        diagramMenu(source, surface, sourceEl, showNotice)),
+      sourceEl,
+      diagramResizer(source, viewport));
+    const known = diagramHeights.get(source);
+
+    zoomLabel.addEventListener("click", surface.fit);
+    if (known) viewport.style.height = known.height + "px";
+
+    const draw = async () => {
+      const result = await renderDiagram(source, { isDark: isDarkTheme(), isWanted: () => block.isConnected });
+
+      if (!result || !block.isConnected) return;
+
+      block.classList.remove("loading");
+      if (result.error) {
+        block.replaceChildren(diagramErrorCard(result, source));
+
+        return;
+      }
+
+      drawn = result;
+      applyHeight();
+      surface.show(result);
+    };
+    const nearScreen = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+
+      nearScreen.disconnect();
+      draw();
+    }, { root: scrollPane, rootMargin: DIAGRAM_DRAW_AHEAD });
+
+    nearScreen.observe(block);
+
+    return block;
+  }
+
+  // ── Markdown preview ───────────────────────────────────────
+  // A heading to scroll to once the file a link opened is drawn.
+  let pendingAnchor = "";
+
+  function scrollToAnchor(article, anchor) {
+    const heading = article.querySelector(`[data-anchor="${CSS.escape(anchor)}"]`);
+
+    if (heading) heading.scrollIntoView({ block: "start" });
+  }
+
+  // Draws the document render/markdown.go made of a file: that HTML is
+  // sanitized there, and its links carry where they lead as data.
+  function markdownPreview(file) {
+    const article = el("article", { class: "md", html: file.preview });
+
+    article.querySelectorAll("pre.md-diagram").forEach((pre) => pre.replaceWith(diagramBlock(pre.textContent, explorerFileEl)));
+    article.addEventListener("click", (event) => {
+      const link = event.target.closest("a[data-anchor-to]");
+
+      if (!link) return;
+
+      event.preventDefault();
+
+      const anchor = link.dataset.anchorTo;
+
+      if (!link.dataset.file || link.dataset.file === file.path) {
+        scrollToAnchor(article, anchor);
+
+        return;
+      }
+
+      // "#L12" points at a line, as links to code hosts write it.
+      const line = /^L(\d+)/.exec(anchor);
+
+      pendingAnchor = line ? "" : anchor;
+      openInExplorer(file.repo, link.dataset.file, line ? +line[1] : null);
+    });
+
+    return article;
+  }
+
+  // A jump to a line needs the code: the preview has no lines.
+  const showsPreview = (file) => Boolean(file.preview) && state.documentMode === "preview" && !state.explorer.line;
+
+  function documentTabs(file) {
+    const setMode = (mode) => {
+      state.documentMode = mode;
+      state.explorer.line = null;
+      savePref("cv-md", mode);
+      writeHash();
+      renderExplorerFile(true);
+    };
+    const tab = (mode, label, isOn) => el("button", {
+      class: isOn ? "on" : "",
+      role: "tab",
+      "aria-selected": String(isOn),
+      onclick: () => setMode(mode),
+    }, label);
+    const isPreview = showsPreview(file);
+
+    return el("div", { class: "seg code-tabs", role: "tablist" }, tab("preview", "Preview", isPreview), tab("code", "Code", !isPreview));
+  }
+
   // Draws the open file; scrollToLine moves to state.explorer.line, else the
   // pane keeps its scroll position.
   function renderExplorerFile(scrollToLine) {
@@ -3909,6 +4888,7 @@
       file.oldPath ? el("span", { class: "badge renamed", title: "Renamed from " + file.oldPath }, "renamed") : null,
       el("span", { class: "badge mono", title: file.status === "deleted" ? "initial state" : "final state" }, isWorktree ? "worktree" : shortSha(file.state)),
       el("span", { class: "badge" }, file.language || "plain text"),
+      file.preview ? documentTabs(file) : null,
       el("button", {
         class: "icon-btn copy",
         title: "Copy path",
@@ -3923,6 +4903,16 @@
     }
     if (file.note) {
       explorerFileEl.appendChild(el("div", { class: "code-note" }, file.note));
+
+      return;
+    }
+
+    if (showsPreview(file)) {
+      const article = explorerFileEl.appendChild(markdownPreview(file));
+
+      explorerFileEl.scrollTop = scrollToLine ? 0 : scroll;
+      if (pendingAnchor) scrollToAnchor(article, pendingAnchor);
+      pendingAnchor = "";
 
       return;
     }
@@ -4022,12 +5012,13 @@
     if (viewIndex >= 0 && isPlainKey && isViewShown(VIEWS[viewIndex])) setView(VIEWS[viewIndex].id);
   });
 
-  // Graph colours are read from CSS variables, so an OS theme switch needs a redraw.
-  const darkScheme = matchMedia("(prefers-color-scheme: dark)");
-
+  // Graph and diagram colours are fixed when drawn, so an OS theme switch
+  // needs a redraw.
   if (darkScheme.addEventListener) {
     darkScheme.addEventListener("change", () => {
-      if (state.theme === "auto" && state.view === "graph") renderView();
+      if (state.theme !== "auto") return;
+      if (state.view === "graph") renderView();
+      if (state.view === "explorer") renderExplorerFile(false);
     });
   }
 

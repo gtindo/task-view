@@ -14,7 +14,10 @@ behaviour. `README.md` describes layout and commands.
   and carries a hint written for an agent to act on.
 - The page `open` writes is one offline HTML file: no network at view time.
   A page `serve` draws fetches only from its own loopback server, and the
-  Explorer loads nothing until its tab is opened.
+  Explorer loads nothing until its tab is opened, nor Mermaid until a diagram
+  is drawn.
+- A repo's documents are untrusted: a Markdown preview is sanitized in
+  `render/markdown.go`, and the page inserts no other HTML from them.
 - `TASK_REVIEW.md` in `internal/instructions` is the agent context file from
   the spec; keep it in sync with the schema version.
 - `make check` (vet, lint, test) must pass. Lint enforces most of the code

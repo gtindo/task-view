@@ -1,7 +1,10 @@
 package render
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -64,8 +67,10 @@ func TestWholeFileRows(t *testing.T) {
 
 var explorerDataPattern = regexp.MustCompile(`(?s)<script type="application/json" id="explorer-data">(.*?)</script>`)
 
-func TestStaticPageEmbedsChangedAndReferencedFiles(t *testing.T) {
-	set := fixture.Build(t)
+// staticPage renders the page open writes for the fixture's accurate review.
+func staticPage(t *testing.T, set *fixture.Set) string {
+	t.Helper()
+
 	data, err := json.Marshal(set.Review())
 	if err != nil {
 		t.Fatal(err)
@@ -85,15 +90,29 @@ func TestStaticPageEmbedsChangedAndReferencedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	match := explorerDataPattern.FindSubmatch(page)
+	return string(page)
+}
+
+// embeddedFiles decodes the Explorer files a static page carries.
+func embeddedFiles(t *testing.T, page string) map[string]*ExplorerFile {
+	t.Helper()
+
+	match := explorerDataPattern.FindStringSubmatch(page)
 	if match == nil {
 		t.Fatal("no Explorer block")
 	}
 
 	var files map[string]*ExplorerFile
-	if err := json.Unmarshal(match[1], &files); err != nil {
+	if err := json.Unmarshal([]byte(match[1]), &files); err != nil {
 		t.Fatal(err)
 	}
+
+	return files
+}
+
+func TestStaticPageEmbedsChangedAndReferencedFiles(t *testing.T) {
+	page := staticPage(t, fixture.Build(t))
+	files := embeddedFiles(t, page)
 
 	for _, key := range []string{"web\x00src/a.ts", "web\x00src/untracked.ts", "web\x00src/old.ts", "mock\x00handlers.ts"} {
 		if files[key] == nil {
@@ -109,7 +128,57 @@ func TestStaticPageEmbedsChangedAndReferencedFiles(t *testing.T) {
 		t.Errorf("binary file: %+v", binary)
 	}
 
-	if strings.Contains(string(page), `"served"`) {
+	if strings.Contains(page, `"served"`) {
 		t.Error("a static page carries a served block")
+	}
+}
+
+const emptyMermaidBlock = `<script type="text/plain" id="mermaid-data"></script>`
+
+func TestStaticPageCarriesMermaidOnlyForDiagrams(t *testing.T) {
+	set := fixture.Build(t)
+	writeDoc := func(content string) {
+		if err := os.WriteFile(filepath.Join(set.Web, "guide.md"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The placeholders are what a review of this package's own files holds.
+	writeDoc("# Guide\n\n{{VENDOR}} {{MERMAID}} {{APP}}\n")
+
+	page := staticPage(t, set)
+	if !strings.Contains(page, emptyMermaidBlock) {
+		t.Error("a page without a diagram carries the diagram library")
+	}
+
+	guide := embeddedFiles(t, page)["web\x00guide.md"]
+	if guide == nil || !strings.Contains(guide.Preview, "{{VENDOR}} {{MERMAID}} {{APP}}") {
+		t.Errorf("a placeholder in a document was replaced: %+v", guide)
+	}
+
+	if code := embeddedFiles(t, page)["web\x00src/a.ts"]; code == nil || code.Preview != "" {
+		t.Errorf("a code file has a preview: %+v", code)
+	}
+
+	writeDoc("```mermaid\nflowchart LR\n  a --> b\n```\n")
+
+	if strings.Contains(staticPage(t, set), emptyMermaidBlock) {
+		t.Error("a page with a diagram lacks the diagram library")
+	}
+}
+
+func TestMermaidGzip(t *testing.T) {
+	reader, err := gzip.NewReader(bytes.NewReader(MermaidGzip()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	source, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(source), `globalThis["mermaid"]`) {
+		t.Error("the library does not set the mermaid global app.js reads")
 	}
 }

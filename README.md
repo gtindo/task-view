@@ -227,6 +227,10 @@ in place, with the nodes that cover it. A served page lists every file of the
 repo and loads each one when you open it; a page written by `open` holds the
 changed files and the files refs point at.
 
+Markdown files open as a rendered document, Mermaid diagrams included: zoom
+and pan them, expand one to the whole window to search its labels, or export
+it. The **Code** tab shows the source with its changed lines.
+
 ### Claims
 
 Statements a reviewer might doubt ("the tab survives a reload"), each with the
@@ -357,7 +361,7 @@ produced, are in [BENCH.md](BENCH.md).
 Layout: `cmd/task-view` (CLI), `internal/review` (model, embedded JSON
 Schema, structural rules), `internal/engine` (Git states, diff, reference and
 coverage checks), `internal/render` (view data and the embedded page:
-`assets/app.js`, `assets/app.css`, vendored Cytoscape.js + ELK),
+`assets/app.js`, `assets/app.css`, vendored Cytoscape.js + ELK and Mermaid),
 `internal/langs` (Chroma lexers and highlighting), `internal/instructions`
 (`TASK_REVIEW.md`), `internal/fixture` (test repos), `scripts/` (the install
 scripts), `skills/` (the agent skill), `docs` (the user guide, screenshots and a copy of `TASK_REVIEW.md`
@@ -409,7 +413,8 @@ agent can reshape it safely.
 ## License
 
 `task-view` is released under the [MIT License](LICENSE). The page embeds
-Cytoscape.js and cytoscape-elk (MIT) and ELK (Eclipse Public License 2.0);
+Cytoscape.js, cytoscape-elk and Mermaid (MIT) and ELK (Eclipse Public License
+2.0);
 their licenses are in
 [internal/render/assets/vendor/LICENSES.txt](internal/render/assets/vendor/LICENSES.txt)
 and ship with every release as `THIRD_PARTY_LICENSES.txt`.

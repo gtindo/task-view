@@ -115,7 +115,9 @@ svg.i.sm { width: 13px; height: 13px; vertical-align: -2px; }
 svg.i.lg { width: 18px; height: 18px; }
 
 /* ── App shell ───────────────────────────────────────────── */
-#app { height: 100vh; display: grid; grid-template-rows: auto auto 1fr; }
+/* minmax(0, …) keeps a wide top bar from stretching the page past the window,
+   which would cut its right side and let it scroll sideways. */
+#app { height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; }
 .topbar {
   height: 50px; display: flex; align-items: center; gap: 14px; padding: 0 16px;
   background: var(--panel); border-bottom: 1px solid var(--border);
@@ -129,6 +131,9 @@ svg.i.lg { width: 18px; height: 18px; }
 .crumbs { display: flex; align-items: center; gap: 6px; color: var(--text-3); min-width: 0; }
 .crumbs .sep { opacity: 0.6; }
 .crumbs .path { font-family: var(--mono); font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The picker gives way first: its list repeats what it cuts, the repo names do not. */
+.crumbs .review-picker { min-width: 90px; flex: 0 1 auto; }
+.crumbs:has(.review-picker) .path { flex: none; max-width: 240px; }
 .spacer { flex: 1; }
 .pills { display: flex; gap: 6px; }
 .pill {
@@ -581,6 +586,87 @@ table.code.ex-code tr.ex-hunk-head .rng { font: 11.5px var(--mono); color: var(-
 table.code.ex-code tr.ex-hunk-head td.ln { box-shadow: inset 2px 0 0 var(--accent); }
 .fnums .ex-open { margin-left: 6px; width: 22px; height: 22px; vertical-align: middle; }
 .review-picker { max-width: 420px; font-family: var(--mono); }
+
+/* ── Markdown preview ────────────────────────────────────── */
+/* Isolated so a diagram's toolbar scrolls under the file's sticky head. */
+.md { isolation: isolate; max-width: 980px; margin: 0 auto; padding: 24px 32px 64px; font-size: 14px; line-height: 1.65; overflow-wrap: break-word; }
+.md > :first-child { margin-top: 0; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 1.6em 0 0.6em; font-weight: 650; line-height: 1.3; letter-spacing: -0.01em; scroll-margin-top: 48px; }
+.md h1 { font-size: 26px; }
+.md h2 { font-size: 20px; }
+.md h1, .md h2 { padding-bottom: 0.3em; border-bottom: 1px solid var(--border); }
+.md h3 { font-size: 16.5px; }
+.md h4 { font-size: 14px; }
+.md h5, .md h6 { font-size: 13px; color: var(--text-2); }
+.md p, .md ul, .md ol, .md dl, .md blockquote, .md table, .md pre, .md details { margin: 0 0 14px; }
+.md ul, .md ol { padding-left: 26px; }
+.md li + li { margin-top: 4px; }
+.md li > ul, .md li > ol { margin: 4px 0 0; }
+.md li:has(> input[type="checkbox"]) { list-style: none; }
+.md li > input[type="checkbox"] { margin: 0 6px 0 -20px; vertical-align: -1px; }
+.md blockquote { padding: 2px 16px; border-left: 3px solid var(--border-strong); color: var(--text-2); }
+.md blockquote > :last-child { margin-bottom: 0; }
+.md hr { margin: 24px 0; border: 0; border-top: 1px solid var(--border); }
+.md code { padding: 1px 5px; border-radius: 4px; background: var(--panel-3); font-size: 0.88em; }
+.md pre { padding: 12px 14px; overflow: auto; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); font: 12.5px/1.6 var(--mono); tab-size: 4; }
+.md pre code { padding: 0; background: none; font-size: inherit; }
+.md table { display: block; width: max-content; max-width: 100%; overflow: auto; border-collapse: collapse; font-size: 13px; }
+.md th, .md td { padding: 6px 12px; border: 1px solid var(--border); vertical-align: top; }
+.md th { background: var(--panel-2); font-weight: 650; text-align: left; }
+.md kbd { padding: 1px 5px; border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; font: 11px var(--mono); }
+.md summary { cursor: pointer; font-weight: 600; }
+.md-dead { color: inherit; text-decoration: underline dotted var(--text-3); cursor: help; }
+.md-img { display: inline-block; padding: 1px 8px; border: 1px dashed var(--border-strong); border-radius: 5px; color: var(--text-3); font-size: 12px; font-style: italic; }
+
+/* ── Diagrams ────────────────────────────────────────────── */
+.mmd { position: relative; margin: 0 0 16px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); }
+.mmd-viewport { position: relative; height: 320px; overflow: hidden; border-radius: 9px 9px 0 0; cursor: grab; touch-action: none; }
+.mmd-viewport.dragging { cursor: grabbing; }
+.mmd-viewport:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mmd.loading .mmd-viewport::after { content: "Drawing diagram…"; position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-3); font-style: italic; }
+.mmd-content { position: absolute; left: 0; top: 0; transform-origin: 0 0; line-height: 1.5; }
+.mmd-content svg { display: block; }
+.mmd-toolbar {
+  position: absolute; top: 8px; right: 8px; z-index: 2; display: flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--panel); box-shadow: var(--shadow-sm); opacity: 0.35; transition: opacity 0.12s;
+}
+.mmd:hover .mmd-toolbar, .mmd-toolbar:focus-within { opacity: 1; }
+.mmd.loading .mmd-toolbar { display: none; }
+.mmd-btn {
+  display: inline-grid; place-items: center; min-width: 24px; height: 24px; padding: 0 5px; border: 0; border-radius: 6px;
+  background: none; color: var(--text-2); font: 600 12px var(--font); cursor: pointer; list-style: none;
+}
+.mmd:has(.mmd-menu[open]) { z-index: 3; }
+.mmd-btn:hover { background: var(--hover); color: var(--text); }
+.mmd-btn::-webkit-details-marker { display: none; }
+.mmd-zoom { min-width: 44px; height: 24px; border: 0; background: none; color: var(--text-2); font: 11px var(--mono); cursor: pointer; }
+.mmd-notice { padding: 0 6px; color: var(--text-2); font-size: 11.5px; }
+.mmd-notice:empty { display: none; }
+.md .mmd-menu { position: relative; margin: 0; }
+.mmd-menu > div {
+  position: absolute; top: 30px; right: 0; display: grid; min-width: 172px; padding: 4px; border: 1px solid var(--border-strong);
+  border-radius: 8px; background: var(--panel); box-shadow: var(--shadow);
+}
+.mmd-menu > div button { padding: 5px 10px; border: 0; border-radius: 5px; background: none; font-size: 12.5px; text-align: left; cursor: pointer; }
+.mmd-menu > div button:hover { background: var(--hover); }
+.md .mmd-source { margin: 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; }
+.mmd-resize { position: relative; height: 9px; border-top: 1px solid var(--border); border-radius: 0 0 9px 9px; background: var(--panel-2); cursor: ns-resize; touch-action: none; }
+.mmd-resize::after { content: ""; position: absolute; left: calc(50% - 14px); top: 3px; width: 28px; height: 2px; border-radius: 1px; background: var(--border-strong); opacity: 0; transition: opacity 0.12s; }
+.mmd:hover .mmd-resize::after { opacity: 1; }
+.mmd-error { padding: 12px 14px; border-radius: 9px; background: var(--bad-soft); }
+.mmd-error p { margin: 6px 0 10px; font: 12px/1.5 var(--mono); white-space: pre-wrap; }
+.md .mmd-error ol { max-height: 320px; margin: 0; padding: 8px 0 8px 44px; overflow: auto; border-radius: 6px; background: var(--panel); font: 12px/1.6 var(--mono); }
+.md .mmd-error li { margin: 0; white-space: pre; }
+.md .mmd-error li::marker { color: var(--text-3); }
+.md .mmd-error li.bad { background: var(--row-del); color: var(--bad); }
+.mmd-expanded { width: 100vw; max-width: none; height: 100vh; max-height: none; margin: 0; padding: 0; border: 0; background: var(--panel); color: var(--text); }
+.mmd-expanded[open] { display: flex; flex-direction: column; }
+.mmd-bar { display: flex; align-items: center; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.mmd-bar .search { margin: 0 8px; }
+.mmd-viewport.expanded { flex: 1; height: auto; border-radius: 0; }
+.mmd-minimap { position: absolute; right: 16px; bottom: 16px; overflow: hidden; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--panel); box-shadow: var(--shadow); cursor: pointer; }
+.mmd-minimap-picture { transform-origin: 0 0; pointer-events: none; }
+.mmd-minimap-frame { position: absolute; border: 1.5px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); pointer-events: none; }
 @media (max-width: 760px) {
   .explorer { grid-template-columns: 1fr; grid-template-rows: 40% 60%; }
   .ex-resizer { display: none; }
@@ -682,6 +768,11 @@ table.code.ex-code tr.ex-hunk-head td.ln { box-shadow: inset 2px 0 0 var(--accen
 ::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--text-3) 55%, transparent); background-clip: content-box; border: 2px solid transparent; }
 ::-webkit-scrollbar-corner { background: transparent; }
 
+/* The pills keep their count and icon; their label is also their tooltip. */
+@media (max-width: 1280px) {
+  .topbar .pill { padding: 0 8px; }
+  .topbar .pill span { display: none; }
+}
 @media (max-width: 1100px) {
   .body:not(.no-sb) { grid-template-columns: min(var(--sb-w), 300px) minmax(0, 1fr) auto; }
   .sb-resizer { display: none; }
@@ -698,6 +789,7 @@ table.code.ex-code tr.ex-hunk-head td.ln { box-shadow: inset 2px 0 0 var(--accen
   .ins-resizer { display: none; }
   .pills .pill span { display: none; }
   .crumbs { display: none; }
+  .topbar { overflow-x: auto; scrollbar-width: none; }
   .frow { grid-template-columns: 18px 24px 1fr 70px; }
   .frow .track { display: none; }
   .hunks { padding-left: 16px; }

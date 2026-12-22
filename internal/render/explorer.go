@@ -36,6 +36,9 @@ type ExplorerFile struct {
 	Rows      []Row  `json:"rows"`
 	Truncated bool   `json:"truncated,omitempty"`
 	Note      string `json:"note,omitempty"`
+	// Preview is a Markdown file rendered as a document, empty for any other
+	// file. The page inserts it as HTML, so it is always sanitized.
+	Preview string `json:"preview,omitempty"`
 	// ChangedSinceRun is set by a server for a worktree file modified after
 	// the run that drew the page, whose rows may no longer match its hunks.
 	ChangedSinceRun bool `json:"changedSinceRun,omitempty"`
@@ -108,6 +111,20 @@ func (b *builder) explorerFile(repoID, path string, limit int) (*ExplorerFile, e
 	}
 
 	file.Rows, file.Truncated = wholeFileRows(lines, oldLines, indexDiff(diff), limit)
+
+	// A truncated file has no preview: a document cut anywhere would read as
+	// if it ended there.
+	hasPreview := isMarkdown(path) && !file.Truncated
+	if !hasPreview {
+		return file, nil
+	}
+
+	preview, err := markdownPreview(content.Lines, path)
+	if err != nil {
+		return nil, err
+	}
+
+	file.Preview = preview
 
 	return file, nil
 }

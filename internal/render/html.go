@@ -3,6 +3,7 @@ package render
 import (
 	"bytes"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"html"
 	"strings"
@@ -10,8 +11,22 @@ import (
 	"github.com/gtindo/task-view/internal/engine"
 )
 
-//go:embed assets/index.html assets/app.css assets/app.js assets/vendor/cytoscape.min.js assets/vendor/elk.bundled.js assets/vendor/cytoscape-elk.js
+//go:embed assets/index.html assets/app.css assets/app.js assets/vendor/cytoscape.min.js assets/vendor/elk.bundled.js assets/vendor/cytoscape-elk.js assets/vendor/mermaid-12.1.0.min.js.gz
 var assets embed.FS
+
+// mermaidAsset is the diagram library, vendored compressed: it is several
+// times the size of the rest of the page and most pages never load it.
+const mermaidAsset = "vendor/mermaid-12.1.0.min.js.gz"
+
+// MermaidPath is where a server serves MermaidGzip. It carries the library's
+// version, so a browser can cache it for good.
+const MermaidPath = "/assets/mermaid-12.1.0.min.js"
+
+// MermaidGzip returns the diagram library as gzip-compressed JavaScript, for
+// a server to send when a page draws its first diagram.
+func MermaidGzip() []byte {
+	return []byte(asset(mermaidAsset))
+}
 
 // asset panics on a missing file: assets are embedded at build time, so a
 // failed read is a programming error, not a runtime condition.
@@ -71,11 +86,19 @@ func (p *Page) HTML(served *Served) ([]byte, error) {
 
 	// The Explorer's files go in their own block, parsed only when the tab
 	// first opens, so they never slow the first view.
-	explorerJSON := "null"
+	explorerJSON, mermaidBase64 := "null", ""
 	if served == nil {
-		explorerJSON, err = encodeScriptJSON(p.builder.staticExplorerFiles())
+		files := p.builder.staticExplorerFiles()
+
+		explorerJSON, err = encodeScriptJSON(files)
 		if err != nil {
 			return nil, err
+		}
+
+		// The library more than doubles a small page, so only a page with a
+		// diagram to draw carries it.
+		if hasDiagram(files) {
+			mermaidBase64 = base64.StdEncoding.EncodeToString(MermaidGzip())
 		}
 	}
 
@@ -95,15 +118,30 @@ func (p *Page) HTML(served *Served) ([]byte, error) {
 		script(asset("vendor/elk.bundled.js")) + "\n;\n" +
 		script(asset("vendor/cytoscape-elk.js"))
 
-	page := asset("index.html")
-	page = strings.Replace(page, "{{TITLE}}", html.EscapeString(title), 1)
-	page = strings.Replace(page, "{{CSS}}", asset("app.css"), 1)
-	page = strings.Replace(page, "{{DATA}}", dataJSON, 1)
-	page = strings.Replace(page, "{{EXPLORER}}", explorerJSON, 1)
-	page = strings.Replace(page, "{{VENDOR}}", vendor, 1)
-	page = strings.Replace(page, "{{APP}}", script(asset("app.js")), 1)
+	// One pass over the template: the data may itself hold a placeholder (a
+	// review of this very file does), which must stay as written.
+	page := strings.NewReplacer(
+		"{{TITLE}}", html.EscapeString(title),
+		"{{CSS}}", asset("app.css"),
+		"{{DATA}}", dataJSON,
+		"{{EXPLORER}}", explorerJSON,
+		"{{MERMAID}}", mermaidBase64,
+		"{{VENDOR}}", vendor,
+		"{{APP}}", script(asset("app.js")),
+	).Replace(asset("index.html"))
 
 	return []byte(page), nil
+}
+
+// hasDiagram reports whether any file's preview holds a Mermaid diagram.
+func hasDiagram(files map[string]*ExplorerFile) bool {
+	for _, file := range files {
+		if strings.Contains(file.Preview, diagramOpenTag) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // File builds one Explorer file for a server, read and highlighted only now
@@ -181,6 +219,8 @@ type Served struct {
 	RunID string `json:"runId"`
 	// Current is the name of the review the page shows.
 	Current string `json:"current"`
+	// MermaidURL is where the page loads the diagram library from.
+	MermaidURL string `json:"mermaidUrl"`
 	// Reviews lists the server's reviews, newest first.
 	Reviews []ServedReview `json:"reviews"`
 }

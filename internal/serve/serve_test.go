@@ -242,6 +242,25 @@ func TestExplorerRequests(t *testing.T) {
 	}
 }
 
+func TestServesMermaidForDiagrams(t *testing.T) {
+	srv := newServed(t)
+
+	_, page := srv.get(t, "/r/change-m1/")
+	if !strings.Contains(page, `id="mermaid-data"></script>`) {
+		t.Error("a served page embeds the diagram library")
+	}
+
+	// The client decompresses it, as a browser does.
+	response, body := srv.get(t, pageServed(t, page).MermaidURL)
+	if response.StatusCode != http.StatusOK || !strings.Contains(body, `globalThis["mermaid"]`) {
+		t.Errorf("library: status %d, %d bytes", response.StatusCode, len(body))
+	}
+
+	if contentType := response.Header.Get("Content-Type"); !strings.HasPrefix(contentType, "text/javascript") {
+		t.Errorf("content type %q", contentType)
+	}
+}
+
 func TestBrokenReviewGetsReport(t *testing.T) {
 	srv := newServed(t)
 	if err := os.WriteFile(filepath.Join(srv.dir, "change-bad.json"), []byte("{"), 0o644); err != nil {

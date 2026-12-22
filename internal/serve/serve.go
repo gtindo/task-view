@@ -193,6 +193,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /r/{name}/{$}", s.handlePage)
 	mux.HandleFunc("GET /r/{name}/{run}/tree", s.handleTree)
 	mux.HandleFunc("GET /r/{name}/{run}/file", s.handleFile)
+	mux.HandleFunc("GET "+render.MermaidPath, handleMermaid)
 
 	return loopbackOnly(mux)
 }
@@ -257,9 +258,10 @@ func (s *Server) handlePage(writer http.ResponseWriter, request *http.Request) {
 
 	current := s.check(entries[index])
 	served := &render.Served{
-		RunID:   current.id,
-		Current: name,
-		Reviews: s.picker(entries),
+		RunID:      current.id,
+		Current:    name,
+		MermaidURL: render.MermaidPath,
+		Reviews:    s.picker(entries),
 	}
 
 	writer.Header().Set("Cache-Control", "no-store")
@@ -420,6 +422,15 @@ func (s *Server) handleFile(writer http.ResponseWriter, request *http.Request) {
 	}
 
 	writeJSON(writer, file)
+}
+
+// handleMermaid sends the diagram library, compressed as it is embedded:
+// only the pages of this server ask for it, and every browser takes gzip.
+func handleMermaid(writer http.ResponseWriter, _ *http.Request) {
+	writer.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	writer.Header().Set("Content-Encoding", "gzip")
+	writer.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	_, _ = writer.Write(render.MermaidGzip())
 }
 
 // file builds an Explorer file, but only for a path of the repo's final
